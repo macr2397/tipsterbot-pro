@@ -1,8 +1,54 @@
 import { useState } from "react";
 
-const SPORTS_OPTS  = ["Futbol","Baloncesto","Tenis","Beisbol","Hockey","Rugby","MMA/UFC","Americano"];
-const MARKET_OPTS  = ["1X2 (Resultado)","Doble Oportunidad","BTTS","Over/Under 2.5","Over/Under 3.5","Handicap Asiatico","HT/FT","Primer Goleador"];
-const LEAGUES_SUGG = ["Premier League","La Liga","Serie A","Bundesliga","Ligue 1","Champions League","Europa League","MLS"];
+/* Deportes: los que tienen datos reales (ok) y los que llegarán después. */
+const SPORTS = [
+  { id: "Futbol",     emoji: "⚽", ok: true  },
+  { id: "Baloncesto", emoji: "🏀", ok: true  },
+  { id: "Beisbol",    emoji: "⚾", ok: true  },
+  { id: "Hockey",     emoji: "🏒", ok: true  },
+  { id: "Tenis",      emoji: "🎾", ok: false },
+  { id: "Rugby",      emoji: "🏉", ok: false },
+  { id: "MMA/UFC",    emoji: "🥊", ok: false },
+  { id: "Americano",  emoji: "🏈", ok: false }
+];
+
+const MARKETS = {
+  Futbol:     ["1X2 (Resultado)","Doble Oportunidad","BTTS","Over/Under 2.5","Over/Under 3.5","Handicap Asiatico","HT/FT","Primer Goleador"],
+  Baloncesto: ["Ganador del partido","Handicap de puntos","Total de puntos (Over/Under)","Ganador 1ra mitad","Ganador por cuarto"],
+  Beisbol:    ["Ganador del partido","Run line (handicap)","Total de carreras (Over/Under)","Primeras 5 entradas"],
+  Hockey:     ["Ganador del partido","1X2 (tiempo reglamentario)","Puck line (handicap)","Total de goles (Over/Under)"]
+};
+
+const LEAGUES = {
+  Futbol:     ["Premier League","La Liga","Serie A","Bundesliga","Ligue 1","Champions League","Europa League","MLS"],
+  Baloncesto: ["NBA","WNBA","Euroliga","ACB (España)","NCAA","FIBA"],
+  Beisbol:    ["MLB","LMB (México)","LIDOM (Rep. Dominicana)","NPB (Japón)","KBO (Corea)"],
+  Hockey:     ["NHL","KHL","SHL (Suecia)","Liiga (Finlandia)","AHL"]
+};
+
+const EXAMPLES = {
+  Futbol:     ["Manchester City", "Real Madrid"],
+  Baloncesto: ["Los Angeles Lakers", "Boston Celtics"],
+  Beisbol:    ["New York Yankees", "Boston Red Sox"],
+  Hockey:     ["Boston Bruins", "Toronto Maple Leafs"]
+};
+
+/* Qué se anota en cada deporte (la clave es el "deporte" que devuelve el servidor). */
+const UNIT_LABELS = {
+  futbol:     ["Goles anotados",    "Goles recibidos"],
+  baloncesto: ["Puntos anotados",   "Puntos recibidos"],
+  hockey:     ["Goles anotados",    "Goles recibidos"],
+  beisbol:    ["Carreras anotadas", "Carreras recibidas"]
+};
+
+const COL_NAMES = { "1": "1 (Local)", "X": "X (Empate)", "2": "2 (Visitante)" };
+
+const STEPS = [
+  "Buscando equipos...",
+  "Consultando los últimos 5 partidos...",
+  "Buscando el próximo partido y las cuotas...",
+  "Generando análisis con IA..."
+];
 
 /* ─── Forma dots ─────────────────────────────────────────── */
 function FormDots({ arr = [] }) {
@@ -26,8 +72,10 @@ function SR({ k, v, col }) {
 }
 
 /* ─── Bloque de equipo ───────────────────────────────────── */
-function TeamCard({ t, label }) {
+function TeamCard({ t, label, deporte, sinEmpates }) {
   if (!t) return null;
+  const [lblA, lblC] = UNIT_LABELS[deporte] || UNIT_LABELS.futbol;
+  const showDraws = !sinEmpates || t.empatados > 0; // baloncesto, béisbol y hockey no tienen empates
   return (
     <div className="team-card">
       <div className="tc-head">
@@ -41,17 +89,17 @@ function TeamCard({ t, label }) {
       <div style={{ marginTop: 10 }}>
         <SR k="Partidos" v={t.partidos} />
         <div className="sr">
-          <span className="sk">G / E / P</span>
+          <span className="sk">{showDraws ? "G / E / P" : "G / P"}</span>
           <span style={{ display:"flex", gap:6, alignItems:"center" }}>
             <span className="sv" style={{ color:"var(--green)" }}>{t.ganados}</span>
-            <span style={{ color:"var(--t3)" }}>/</span>
-            <span className="sv">{t.empatados}</span>
+            {showDraws && <span style={{ color:"var(--t3)" }}>/</span>}
+            {showDraws && <span className="sv">{t.empatados}</span>}
             <span style={{ color:"var(--t3)" }}>/</span>
             <span className="sv" style={{ color:"var(--red)" }}>{t.perdidos}</span>
           </span>
         </div>
-        <SR k="Goles anotados" v={t.goles_a + "  (" + t.prom_a + "/p)"} />
-        <SR k="Goles recibidos" v={t.goles_c + "  (" + t.prom_c + "/p)"} />
+        <SR k={lblA} v={t.goles_a + "  (" + t.prom_a + "/p)"} />
+        <SR k={lblC} v={t.goles_c + "  (" + t.prom_c + "/p)"} />
       </div>
     </div>
   );
@@ -86,7 +134,7 @@ export default function TipsterBot() {
   const [league,  setLeague]  = useState("");
   const [team1,   setTeam1]   = useState("");
   const [team2,   setTeam2]   = useState("");
-  const [market,  setMarket]  = useState("1X2 (Resultado)");
+  const [market,  setMarket]  = useState(MARKETS.Futbol[0]);
   const [cuota,   setCuota]   = useState("");
   const [ctx,     setCtx]     = useState("");
   const [loading, setLoading] = useState(false);
@@ -94,13 +142,14 @@ export default function TipsterBot() {
   const [error,   setError]   = useState("");
   const [step,    setStep]    = useState(""); // estado de carga
 
-  const STEPS = [
-    "Buscando equipos en API-Football...",
-    "Obteniendo estadísticas de la temporada...",
-    "Consultando últimos 5 partidos...",
-    "Buscando fixture y cuotas...",
-    "Generando análisis con IA..."
-  ];
+  const sportInfo = SPORTS.find(s => s.id === sport) || SPORTS[0];
+
+  /* Al cambiar de deporte, mercado y liga se reinician (cada deporte tiene los suyos). */
+  const pickSport = id => {
+    setSport(id);
+    setMarket(MARKETS[id][0]);
+    setLeague("");
+  };
 
   const analyze = async () => {
     if (!team1.trim() || !team2.trim()) { setError("Introduce ambos equipos."); return; }
@@ -138,6 +187,10 @@ export default function TipsterBot() {
   const cDim  = nivel === "strong" ? "var(--green-dim)" : nivel === "medium" ? "var(--amber-dim)" : "var(--red-dim)";
   const cIcon = (rec?.confianza || 0) >= 70 ? "🔥" : (rec?.confianza || 0) >= 55 ? "⚡" : "⚠️";
 
+  /* Cuotas: 3 columnas (1 X 2) o solo 2 (ganador) según lo que devuelva el servidor */
+  const oddsCols  = result?.cuotas_cols?.length ? result.cuotas_cols : ["1", "X", "2"];
+  const oddsStyle = oddsCols.length === 2 ? { gridTemplateColumns: "minmax(70px, 90px) 1fr 1fr" } : undefined;
+
   return (
     <div className="app">
 
@@ -157,16 +210,20 @@ export default function TipsterBot() {
       {/* ── Formulario ── */}
       {!result && !loading && (
         <div className="card anim-in">
-          <div className="sec">⚽ Partido a analizar</div>
+          <div className="sec">{sportInfo.emoji} Partido a analizar</div>
 
           {/* Deporte */}
           <div className="field-group">
             <label className="lbl">Deporte</label>
             <div className="chip-row">
-              {SPORTS_OPTS.map(s => (
-                <button key={s}
-                  className={"chip" + (sport === s ? " chip-on" : "")}
-                  onClick={() => setSport(s)}>{s}
+              {SPORTS.map(s => (
+                <button key={s.id}
+                  className={"chip" + (sport === s.id ? " chip-on" : "")}
+                  disabled={!s.ok}
+                  title={s.ok ? undefined : "Próximamente"}
+                  style={s.ok ? undefined : { opacity: 0.4, cursor: "not-allowed" }}
+                  onClick={() => s.ok && pickSport(s.id)}>
+                  {s.id}{s.ok ? "" : " · pronto"}
                 </button>
               ))}
             </div>
@@ -176,9 +233,9 @@ export default function TipsterBot() {
           <div className="field-group">
             <label className="lbl">Liga / Competición</label>
             <input className="inp" value={league} onChange={e => setLeague(e.target.value)}
-              placeholder="Ej: Premier League, La Liga..." list="leagues-list" />
+              placeholder={"Ej: " + LEAGUES[sport].slice(0, 2).join(", ") + "..."} list="leagues-list" />
             <datalist id="leagues-list">
-              {LEAGUES_SUGG.map(l => <option key={l} value={l} />)}
+              {LEAGUES[sport].map(l => <option key={l} value={l} />)}
             </datalist>
           </div>
 
@@ -187,12 +244,12 @@ export default function TipsterBot() {
             <div className="field-group">
               <label className="lbl">🏠 Equipo Local</label>
               <input className="inp" value={team1} onChange={e => setTeam1(e.target.value)}
-                placeholder="Ej: Manchester City" />
+                placeholder={"Ej: " + EXAMPLES[sport][0]} />
             </div>
             <div className="field-group">
               <label className="lbl">✈️ Equipo Visitante</label>
               <input className="inp" value={team2} onChange={e => setTeam2(e.target.value)}
-                placeholder="Ej: Real Madrid" />
+                placeholder={"Ej: " + EXAMPLES[sport][1]} />
             </div>
           </div>
 
@@ -201,7 +258,7 @@ export default function TipsterBot() {
             <div className="field-group">
               <label className="lbl">Mercado</label>
               <select className="inp" value={market} onChange={e => setMarket(e.target.value)}>
-                {MARKET_OPTS.map(m => <option key={m}>{m}</option>)}
+                {MARKETS[sport].map(m => <option key={m}>{m}</option>)}
               </select>
             </div>
             <div className="field-group">
@@ -270,7 +327,7 @@ export default function TipsterBot() {
               {rec?.confianza && <span style={{ marginLeft:8, opacity:.7 }}>{rec.confianza}%</span>}
             </div>
 
-            {/* Predicción API-Football */}
+            {/* Predicción API-Football (solo fútbol) */}
             {result.prediccion_api && (
               <div className="pred-box">
                 <div className="pred-title">📊 Predicción API-Football</div>
@@ -301,8 +358,8 @@ export default function TipsterBot() {
           <div className="sec-outer">
             <div className="sec">📈 Rendimiento — Últimos 5</div>
             <div className="two-col">
-              <TeamCard t={result.local}     label="Local" />
-              <TeamCard t={result.visitante} label="Visitante" />
+              <TeamCard t={result.local}     label="Local"     deporte={result.deporte} sinEmpates={result.sinEmpates} />
+              <TeamCard t={result.visitante} label="Visitante" deporte={result.deporte} sinEmpates={result.sinEmpates} />
             </div>
           </div>
 
@@ -320,18 +377,19 @@ export default function TipsterBot() {
             <div className="sec-outer">
               <div className="sec">💰 Cuotas de mercado (datos reales)</div>
               <div className="card">
-                <div className="odds-header">
+                {result.cuotas_mercado && (
+                  <div style={{ fontSize:11, color:"var(--t3)", marginBottom:8 }}>Mercado: {result.cuotas_mercado}</div>
+                )}
+                <div className="odds-header" style={oddsStyle}>
                   <div />
-                  <div className="oh">1 (Local)</div>
-                  <div className="oh">X (Empate)</div>
-                  <div className="oh">2 (Visitante)</div>
+                  {oddsCols.map(k => <div key={k} className="oh">{COL_NAMES[k] || k}</div>)}
                 </div>
                 {Object.entries(result.cuotas).map(([book, odds]) => {
                   const isBest = result.mejor?.casa?.toLowerCase() === book.toLowerCase();
                   return (
-                    <div key={book} className={"odds-row" + (isBest ? " odds-row-best" : "")}>
+                    <div key={book} className={"odds-row" + (isBest ? " odds-row-best" : "")} style={oddsStyle}>
                       <div className="book-name">{book}{isBest ? " ★" : ""}</div>
-                      {["1","X","2"].map(k => (
+                      {oddsCols.map(k => (
                         <div key={k} className={"oc" + (isBest && result.mejor?.col === k ? " oc-best" : "")}>
                           {odds[k] ?? "—"}
                         </div>
