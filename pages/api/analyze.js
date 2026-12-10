@@ -154,14 +154,17 @@ function apiErrorKind(msg) {
   return "other";
 }
 
-function apiHint(cfg, kind) {
+function apiHint(cfg, kind, detail) {
   if (kind === "limit")
     return "Llegaste al límite de consultas de " + cfg.provider + " (por día o por minuto).";
   if (kind === "key")
     return cfg.key === "futbol"
       ? "La FOOTBALL_API_KEY configurada en Vercel no es válida."
       : "La clave configurada en Vercel (FOOTBALL_API_KEY) no es válida para " + cfg.provider + ".";
-  if (kind === "plan") return "Tu plan de " + cfg.provider + " no incluye esta consulta.";
+  if (kind === "plan")
+    return /season/i.test(detail || "")
+      ? "Tu plan de " + cfg.provider + " no incluye esa temporada (el plan gratis solo trae temporadas pasadas)."
+      : "Tu plan de " + cfg.provider + " no incluye esta consulta.";
   return "";
 }
 
@@ -186,9 +189,10 @@ async function sportApi(cfg, endpoint, params = {}) {
     : e ? Object.values(e).join("; ") : "";
   if (detail) {
     const kind = apiErrorKind(detail);
-    const hint = apiHint(cfg, kind);
+    const hint = apiHint(cfg, kind, detail);
     const err = new AppError(cfg.provider + ": " + detail + (hint ? " → " + hint : ""), 502);
     err.kind = kind; // limit | key | plan | other
+    err.detail = detail; // texto original de la API (de ahí se lee qué temporadas incluye el plan)
     throw err;
   }
   return Array.isArray(json.response) ? json.response : [];
@@ -292,16 +296,100 @@ function aggregate(ultimos5) {
   };
 }
 
-/* ══ FÚTBOL (API-Football) ═════════════════════════════════════════════ */
+/* ══ FÚTBOL (API-Football) ═════════════════════════════════════════════
+   El plan gratis de API-Football BLOQUEA los parámetros last= y next= ("Free plans do
+   not have access to the Last parameter"). Por eso se pide la temporada de cada equipo
+   (fixtures?team=ID&season=AAAA) y los últimos 5 terminados y el próximo partido se
+   calculan aquí, igual que en los otros deportes.                                    */
 
 const FINISHED = new Set(["FT", "AET", "PEN"]);
+const NOT_STARTED = new Set(["NS", "TBD"]);
 
-async function lastFive(teamId) {
-  const rows = await footApi("/fixtures", { team: teamId, last: 5 });
-  return rows
-    .filter(f => f.fixture && f.fixture.status && FINISHED.has(f.fixture.status.short))
-    .sort((a, b) => b.fixture.timestamp - a.fixture.timestamp)
-    .slice(0, 5);
+// La temporada se nombra por el año en que EMPIEZA (la 2026-27 es "2026"); las ligas de
+// año calendario usan el año. Se prueban de la más nueva a la más vieja.
+function footballSeasons(now) {
+  const y = now.getUTCFullYear();
+  return [y, y - 1, y - 2];
+}
+
+// "Free plans do not have access to this season, try from 2022 to 2024." → { lo: 2022, hi: 2024 }
+function planSeasonRange(detail) {
+  const m = /from\s+(\d{4})\s+to\s+(\d{4})/i.exec(String(detail || ""));
+  if (!m) return null;
+  const lo = parseInt(m[1], 10);
+  const hi = parseInt(m[2], 10);
+  return lo <= hi ? { lo, hi } : null;
+}
+
+const isFinishedFixture = f =>
+  !!(f && f.fixture && f.fixture.status && FINISHED.has(f.fixture.status.short));
+
+// Hora del partido en milisegundos (timestamp en segundos; si falta, la fecha ISO).
+function fixtureMs(f) {
+  const fx = f && f.fixture;
+  if (!fx) return NaN;
+  return typeof fx.timestamp === "number" ? fx.timestamp * 1000 : Date.parse(fx.date);
+}
+
+const MAX_SEASON_CALLS = 4; // por equipo: cuida las 100 consultas diarias del plan gratis
+const PLAN_LIMITED_MAX_CONF = 25; // tope de confianza si el plan solo trae temporadas pasadas
+
+// Todos los partidos del equipo (terminados y por jugar) en las temporadas candidatas.
+// Se detiene en cuanto hay 5 terminados. Si el plan no incluye una temporada, la API dice
+// cuáles sí ("try from 2022 to 2024") y se sigue con esas.
+async function teamFixtures(teamId, seasons) {
+  const byId = new Map();
+  const tried = new Set();
+  let queue = [...seasons];
+  let range = null;
+  let lastErr = null;
+  let ok = 0;
+
+  while (queue.length && tried.size < MAX_SEASON_CALLS) {
+    const season = queue.shift();
+    if (tried.has(season)) continue;
+    tried.add(season);
+    let rows;
+    try {
+      rows = await footApi("/fixtures", { team: teamId, season });
+    } catch (e) {
+      // Cuota, clave o red caída: seguir con otras temporadas solo gastaría consultas.
+      if (!(e instanceof AppError) || !e.kind || e.kind === "limit" || e.kind === "key") throw e;
+      lastErr = e; // la API rechazó ESA temporada (formato o plan): se prueba otra
+      const r = e.kind === "plan" ? planSeasonRange(e.detail) : null;
+      if (r) {
+        range = r;
+        queue = [];
+        for (let s = r.hi; s >= r.lo; s--) queue.push(s);
+      }
+      continue;
+    }
+    ok++;
+    for (const f of rows) {
+      const id = f && f.fixture && f.fixture.id;
+      if (id != null && !byId.has(id)) byId.set(id, f);
+    }
+    if ([...byId.values()].filter(isFinishedFixture).length >= 5) break;
+  }
+  if (!ok && lastErr) throw lastErr;
+  return { fixtures: [...byId.values()], range };
+}
+
+const footLastFive = fixtures =>
+  fixtures.filter(isFinishedFixture).sort((a, b) => fixtureMs(b) - fixtureMs(a)).slice(0, 5);
+
+// Próximo partido programado entre los dos equipos (el más cercano), sin usar next=.
+function footUpcoming(fixtures, idA, idB, nowMs) {
+  const list = fixtures.filter(f => {
+    const fx = f && f.fixture;
+    const t = f && f.teams;
+    if (!fx || !t || !t.home || !t.away || !fx.status || !NOT_STARTED.has(fx.status.short)) return false;
+    const ms = fixtureMs(f);
+    if (!Number.isFinite(ms) || ms < nowMs - 6 * 3600 * 1000) return false;
+    return (t.home.id === idA && t.away.id === idB) || (t.home.id === idB && t.away.id === idA);
+  });
+  list.sort((a, b) => fixtureMs(a) - fixtureMs(b));
+  return list[0] || null;
 }
 
 // Estadísticas calculadas SOLO con esos últimos 5 partidos (más reciente primero).
@@ -327,11 +415,6 @@ function summarize(rows, teamId) {
       gf, gc
     };
   }));
-}
-
-async function nextFixture(id1, id2) {
-  const rows = await footApi("/fixtures/headtohead", { h2h: id1 + "-" + id2, next: 1 });
-  return rows[0] || null;
 }
 
 async function getPrediction(fixtureId) {
@@ -565,26 +648,48 @@ async function loadFootball(cfg, { team1, team2, league }) {
   let [t1, t2] = await Promise.all([findTeam(cfg, team1, natPref), findTeam(cfg, team2, natPref)]);
   if (t1.id === t2.id) throw new AppError("Elegiste el mismo equipo como local y visitante.", 400);
 
-  /* 2. Últimos 5 partidos (dato imprescindible: si falla, se avisa y se corta) */
-  const [rows1, rows2] = await Promise.all([lastFive(t1.id), lastFive(t2.id)]);
+  /* 2. Temporada de cada equipo → últimos 5 terminados (dato imprescindible: si falla,
+        se avisa y se corta). El próximo partido sale de esas mismas listas. */
+  const now = new Date();
+  const nowMs = now.getTime();
+  const seasons = footballSeasons(now);
+  const [h1, h2] = await Promise.all([teamFixtures(t1.id, seasons), teamFixtures(t2.id, seasons)]);
+  const rows1 = footLastFive(h1.fixtures);
+  const rows2 = footLastFive(h2.fixtures);
   if (!rows1.length) throw new AppError("API-Football no tiene partidos recientes de " + t1.name + ".", 422);
   if (!rows2.length) throw new AppError("API-Football no tiene partidos recientes de " + t2.name + ".", 422);
   let s1 = summarize(rows1, t1.id);
   let s2 = summarize(rows2, t2.id);
 
-  /* 3. Partido próximo, predicción y cuotas (opcionales: si fallan, se avisa) */
   const avisos = [];
-  let fixture = null;
+
+  // Partidos viejos = fuera de temporada, o un plan de la API sin la temporada actual.
+  const range = h1.range || h2.range; // temporadas que incluye el plan, si la API las informó
+  const viejos = [[t1, rows1], [t2, rows2]]
+    .map(([t, r]) => ({ name: t.name, days: (nowMs - fixtureMs(r[0])) / 86400000 }))
+    .filter(x => Number.isFinite(x.days) && x.days > 45)
+    .map(x => x.name + " (hace " + Math.round(x.days) + " días)");
+  const planLimited = !!range && viejos.length > 0;
+  if (planLimited)
+    avisos.push(
+      "Tu plan gratuito de API-Football solo incluye las temporadas " + range.lo + " a " + range.hi +
+      ", así que no puede traer los partidos de ahora: lo más reciente que hay de " + viejos.join(" y ") +
+      " es antiguo, y tampoco hay próximo partido ni cuotas. Para analizar partidos actuales hace falta un " +
+      "plan de pago de API-Football. Este resultado NO sirve para apostar."
+    );
+  else if (viejos.length)
+    avisos.push(
+      "Los partidos más recientes de " + viejos.join(" y ") + " son antiguos: puede ser fuera de temporada, " +
+      "o tu plan de API-Football no incluye la temporada actual. Toma el análisis con mucha cautela."
+    );
+
+  /* 3. Partido próximo, predicción y cuotas (opcionales: si fallan, se avisa) */
   let prediccion = null;
   let cuotas = {};
 
-  try {
-    fixture = await nextFixture(t1.id, t2.id);
-    if (!fixture)
-      avisos.push("No hay un partido próximo programado entre ambos en API-Football: el análisis usa solo la forma reciente y no incluye cuotas.");
-  } catch (e) {
-    avisos.push("No se pudo buscar el próximo partido entre ambos. " + e.message);
-  }
+  const fixture = footUpcoming([...h1.fixtures, ...h2.fixtures], t1.id, t2.id, nowMs);
+  if (!fixture && !planLimited)
+    avisos.push("No hay un partido próximo programado entre ambos en API-Football: el análisis usa solo la forma reciente y no incluye cuotas.");
 
   // Las cuotas 1 / X / 2 pertenecen al local y visitante OFICIALES del partido:
   // si el usuario los escribió al revés, se ordenan como en API-Football.
@@ -612,7 +717,7 @@ async function loadFootball(cfg, { team1, team2, league }) {
   }
 
   return {
-    t1, t2, s1, s2, avisos, prediccion, cuotas,
+    t1, t2, s1, s2, avisos, prediccion, cuotas, planLimited,
     cols: ["1", "X", "2"],
     mercadoCuotas: "Resultado 1X2",
     when: fixture ? localDateTime(fixture.fixture.date) : { fecha: null, hora: null },
@@ -752,6 +857,7 @@ function systemPrompt(cfg) {
       "la predicción de API-Football y las cuotas reales. No inventes lesiones, noticias, estadísticas ni cuotas " +
       "que no estén en los datos; si falta algo, dilo en 'alertas' y baja la confianza. " +
       "El fútbol tiene mucha varianza: la confianza rara vez supera 75. " +
+      "Si 'avisos_de_datos' advierte que los partidos son antiguos o que el plan de la API no incluye la temporada actual, repítelo en 'alertas' y baja mucho la confianza. " +
       "Calcula la probabilidad implícita de las cuotas (1/cuota) y solo habla de valor positivo (+EV) si tu estimación " +
       "es claramente mayor que la implícita; si no hay cuotas, no hables de +EV. " +
       "Respondes ÚNICAMENTE con un objeto JSON válido, sin texto adicional, sin markdown y sin backticks."
@@ -933,7 +1039,10 @@ export default async function handler(req, res) {
 
     /* 5. Normalizar lo que devuelve Claude (no se confía en su formato) */
     const rawConf = parseFloat(String(analisis.confianza).replace(",", "."));
-    const conf = Number.isFinite(rawConf) ? Math.max(0, Math.min(100, Math.round(rawConf))) : 50;
+    let conf = Number.isFinite(rawConf) ? Math.max(0, Math.min(100, Math.round(rawConf))) : 50;
+    // Con un plan de la API que no trae la temporada actual, el análisis usa partidos viejos:
+    // nunca puede salir como una recomendación segura, diga lo que diga el modelo.
+    if (data.planLimited) conf = Math.min(conf, PLAN_LIMITED_MAX_CONF);
     analisis.confianza = conf;
     analisis.nivel = conf >= 70 ? "strong" : conf >= 55 ? "medium" : "risky";
     analisis.pick = analisis.pick || "Sin pick claro";
