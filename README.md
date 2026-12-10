@@ -54,7 +54,7 @@ git push -u origin main
 
 | Nombre | Valor |
 |--------|-------|
-| `FOOTBALL_API_KEY` | `ad46a41cb179fb1d09c56f8ccffa95d9` |
+| `FOOTBALL_API_KEY` | `tu_clave_de_api_football` |
 | `ANTHROPIC_API_KEY` | `sk-ant-...TU-KEY...` |
 
 5. Clic en **"Deploy"** → listo en 2 minutos
