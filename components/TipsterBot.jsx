@@ -79,22 +79,22 @@ function TeamCard({ t, label, deporte, sinEmpates }) {
   return (
     <div className="team-card">
       <div className="tc-head">
-        {t.logo && <img src={t.logo} alt={t.nombre} width={28} height={28} style={{ objectFit:"contain" }} />}
+        {t.logo && <img src={t.logo} alt={t.nombre} width={34} height={34} />}
         <div>
           <div className="tc-name">{t.nombre}</div>
           <div className="tc-sub">{label}</div>
         </div>
       </div>
       <FormDots arr={t.forma} />
-      <div style={{ marginTop: 10 }}>
+      <div className="tc-stats">
         <SR k="Partidos" v={t.partidos} />
         <div className="sr">
           <span className="sk">{showDraws ? "G / E / P" : "G / P"}</span>
-          <span style={{ display:"flex", gap:6, alignItems:"center" }}>
+          <span className="gep">
             <span className="sv" style={{ color:"var(--green)" }}>{t.ganados}</span>
-            {showDraws && <span style={{ color:"var(--t3)" }}>/</span>}
+            {showDraws && <span className="sep">/</span>}
             {showDraws && <span className="sv">{t.empatados}</span>}
-            <span style={{ color:"var(--t3)" }}>/</span>
+            <span className="sep">/</span>
             <span className="sv" style={{ color:"var(--red)" }}>{t.perdidos}</span>
           </span>
         </div>
@@ -110,15 +110,15 @@ function Last5({ t }) {
   if (!t || !t.ultimos5) return null;
   return (
     <div className="team-card">
-      <div className="tc-name" style={{ marginBottom:8 }}>{t.nombre}</div>
+      <div className="tc-name l5-title">{t.nombre}</div>
       <table className="t5">
         <thead><tr><th>Rival</th><th>Score</th><th>C/F</th><th>Res.</th></tr></thead>
         <tbody>
           {t.ultimos5.map((m, i) => (
             <tr key={i}>
               <td>{m.rival}</td>
-              <td style={{ color:"var(--t1)" }}>{m.score}</td>
-              <td style={{ color:"var(--t3)" }}>{m.loc}</td>
+              <td className="score">{m.score}</td>
+              <td className="loc">{m.loc}</td>
               <td className={"res-" + m.res}>{m.res}</td>
             </tr>
           ))}
@@ -135,7 +135,6 @@ export default function TipsterBot() {
   const [team1,   setTeam1]   = useState("");
   const [team2,   setTeam2]   = useState("");
   const [market,  setMarket]  = useState(MARKETS.Futbol[0]);
-  const [cuota,   setCuota]   = useState("");
   const [ctx,     setCtx]     = useState("");
   const [loading, setLoading] = useState(false);
   const [result,  setResult]  = useState(null);
@@ -167,7 +166,7 @@ export default function TipsterBot() {
       const res  = await fetch("/api/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sport, league, team1, team2, market, cuota, ctx })
+        body: JSON.stringify({ sport, league, team1, team2, market, ctx })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Error del servidor");
@@ -180,11 +179,10 @@ export default function TipsterBot() {
     setStep("");
   };
 
-  /* Colores según nivel de confianza */
+  /* Colores según nivel de confianza (los define el CSS: lvl-strong / lvl-medium / lvl-risky) */
   const rec   = result?.analisis;
   const nivel = rec?.nivel || "strong";
-  const cc    = nivel === "strong" ? "var(--green)" : nivel === "medium" ? "var(--amber)" : "var(--red)";
-  const cDim  = nivel === "strong" ? "var(--green-dim)" : nivel === "medium" ? "var(--amber-dim)" : "var(--red-dim)";
+  const lvl   = nivel === "strong" ? "lvl-strong" : nivel === "medium" ? "lvl-medium" : "lvl-risky";
   const cIcon = (rec?.confianza || 0) >= 70 ? "🔥" : (rec?.confianza || 0) >= 55 ? "⚡" : "⚠️";
 
   /* Cuotas: 3 columnas (1 X 2) o solo 2 (ganador) según lo que devuelva el servidor */
@@ -199,7 +197,7 @@ export default function TipsterBot() {
         <div className="logo-box">T</div>
         <div className="header-text">
           <h1>TipsterBot Pro</h1>
-          <p>DATOS REALES · IA PROFESIONAL</p>
+          <p>Datos reales · IA profesional</p>
         </div>
         <div className="online">
           <div className="online-dot pulse" />
@@ -214,8 +212,8 @@ export default function TipsterBot() {
 
           {/* Deporte */}
           <div className="field-group">
-            <label className="lbl">Deporte</label>
-            <div className="chip-row">
+            <div className="lbl" id="lbl-deporte">Deporte</div>
+            <div className="chip-row" role="group" aria-labelledby="lbl-deporte">
               {SPORTS.map(s => (
                 <button key={s.id}
                   className={"chip" + (sport === s.id ? " chip-on" : "")}
@@ -231,9 +229,10 @@ export default function TipsterBot() {
 
           {/* Liga */}
           <div className="field-group">
-            <label className="lbl">Liga / Competición</label>
-            <input className="inp" value={league} onChange={e => setLeague(e.target.value)}
-              placeholder={"Ej: " + LEAGUES[sport].slice(0, 2).join(", ") + "..."} list="leagues-list" />
+            <label className="lbl" htmlFor="f-liga">Liga / Competición</label>
+            <input id="f-liga" className="inp" value={league} onChange={e => setLeague(e.target.value)}
+              placeholder={"Ej: " + LEAGUES[sport].slice(0, 2).join(", ") + "..."} list="leagues-list"
+              autoComplete="off" spellCheck={false} />
             <datalist id="leagues-list">
               {LEAGUES[sport].map(l => <option key={l} value={l} />)}
             </datalist>
@@ -242,36 +241,29 @@ export default function TipsterBot() {
           {/* Equipos */}
           <div className="two-col">
             <div className="field-group">
-              <label className="lbl">🏠 Equipo Local</label>
-              <input className="inp" value={team1} onChange={e => setTeam1(e.target.value)}
-                placeholder={"Ej: " + EXAMPLES[sport][0]} />
+              <label className="lbl" htmlFor="f-local">🏠 Equipo Local</label>
+              <input id="f-local" className="inp" value={team1} onChange={e => setTeam1(e.target.value)}
+                placeholder={"Ej: " + EXAMPLES[sport][0]} autoComplete="off" autoCapitalize="words" spellCheck={false} />
             </div>
             <div className="field-group">
-              <label className="lbl">✈️ Equipo Visitante</label>
-              <input className="inp" value={team2} onChange={e => setTeam2(e.target.value)}
-                placeholder={"Ej: " + EXAMPLES[sport][1]} />
+              <label className="lbl" htmlFor="f-visitante">✈️ Equipo Visitante</label>
+              <input id="f-visitante" className="inp" value={team2} onChange={e => setTeam2(e.target.value)}
+                placeholder={"Ej: " + EXAMPLES[sport][1]} autoComplete="off" autoCapitalize="words" spellCheck={false} />
             </div>
           </div>
 
           {/* Mercado */}
-          <div className="two-col">
-            <div className="field-group">
-              <label className="lbl">Mercado</label>
-              <select className="inp" value={market} onChange={e => setMarket(e.target.value)}>
-                {MARKETS[sport].map(m => <option key={m}>{m}</option>)}
-              </select>
-            </div>
-            <div className="field-group">
-              <label className="lbl">Cuota objetivo</label>
-              <input className="inp" value={cuota} onChange={e => setCuota(e.target.value)}
-                placeholder="Ej: 1.85" inputMode="decimal" />
-            </div>
+          <div className="field-group">
+            <label className="lbl" htmlFor="f-mercado">Mercado</label>
+            <select id="f-mercado" className="inp" value={market} onChange={e => setMarket(e.target.value)}>
+              {MARKETS[sport].map(m => <option key={m}>{m}</option>)}
+            </select>
           </div>
 
           {/* Contexto */}
           <div className="field-group">
-            <label className="lbl">Contexto adicional</label>
-            <textarea className="inp inp-ta" value={ctx} onChange={e => setCtx(e.target.value)}
+            <label className="lbl" htmlFor="f-ctx">Contexto adicional</label>
+            <textarea id="f-ctx" className="inp inp-ta" value={ctx} onChange={e => setCtx(e.target.value)}
               rows={3} placeholder="Lesiones, suspensiones, condiciones, noticias..." />
           </div>
 
@@ -285,32 +277,34 @@ export default function TipsterBot() {
 
       {/* ── Cargando ── */}
       {loading && (
-        <div className="card" style={{ textAlign:"center", padding:"40px 20px" }}>
-          <div style={{ fontSize:16, color:"var(--green)", fontFamily:"Syne,sans-serif", fontWeight:700, marginBottom:8 }}>
-            Analizando partido...
-          </div>
+        <div className="card loading-card anim-in" role="status" aria-live="polite">
+          <div className="loading-title">Analizando partido...</div>
           <div className="load-track"><div className="load-bar" /></div>
-          <div style={{ fontSize:12, color:"var(--t3)", marginTop:8, minHeight:20 }}>{step}</div>
+          <div className="loading-step">{step}</div>
         </div>
       )}
 
       {/* ── Resultado ── */}
       {result && (
-        <div className="anim-in">
+        <div className="result">
 
           {/* Cabecera partido */}
           <div className="card">
             <div className="match-head">
               <div className="match-teams">
-                {result.local?.logo && <img src={result.local.logo} alt="" width={24} height={24} style={{ objectFit:"contain" }} />}
-                <span>{result.local?.nombre}</span>
+                <div className="mt-team">
+                  {result.local?.logo && <img src={result.local.logo} alt="" width={46} height={46} />}
+                  <span>{result.local?.nombre}</span>
+                </div>
                 <span className="vs">vs</span>
-                <span>{result.visitante?.nombre}</span>
-                {result.visitante?.logo && <img src={result.visitante.logo} alt="" width={24} height={24} style={{ objectFit:"contain" }} />}
+                <div className="mt-team">
+                  {result.visitante?.logo && <img src={result.visitante.logo} alt="" width={46} height={46} />}
+                  <span>{result.visitante?.nombre}</span>
+                </div>
               </div>
               {result.partido?.liga?.nombre && (
                 <div className="match-meta">
-                  {result.partido.liga?.logo && <img src={result.partido.liga.logo} alt="" width={14} height={14} style={{ objectFit:"contain", marginRight:4 }} />}
+                  {result.partido.liga?.logo && <img src={result.partido.liga.logo} alt="" width={14} height={14} />}
                   {result.partido.liga.nombre}
                   {result.partido.fecha && " · " + result.partido.fecha}
                   {result.partido.hora  && " " + result.partido.hora}
@@ -322,9 +316,13 @@ export default function TipsterBot() {
             </div>
 
             {/* Badge confianza */}
-            <div className="conf-badge" style={{ background: cc + "18", borderColor: cc + "50", color: cc }}>
-              {cIcon} {(rec?.confianza || 0) >= 70 ? "ALTA CONFIANZA" : (rec?.confianza || 0) >= 55 ? "MEDIA CONFIANZA" : "RIESGO ELEVADO"}
-              {rec?.confianza && <span style={{ marginLeft:8, opacity:.7 }}>{rec.confianza}%</span>}
+            <div className="conf-row">
+              <div className={"conf-badge " + lvl}>
+                <span>
+                  {cIcon} {(rec?.confianza || 0) >= 70 ? "ALTA CONFIANZA" : (rec?.confianza || 0) >= 55 ? "MEDIA CONFIANZA" : "RIESGO ELEVADO"}
+                </span>
+                {rec?.confianza ? <span className="conf-pct">{rec.confianza}%</span> : null}
+              </div>
             </div>
 
             {/* Predicción API-Football (solo fútbol) */}
@@ -378,7 +376,7 @@ export default function TipsterBot() {
               <div className="sec">💰 Cuotas de mercado (datos reales)</div>
               <div className="card">
                 {result.cuotas_mercado && (
-                  <div style={{ fontSize:11, color:"var(--t3)", marginBottom:8 }}>Mercado: {result.cuotas_mercado}</div>
+                  <div className="odds-note">Mercado: {result.cuotas_mercado}</div>
                 )}
                 <div className="odds-header" style={oddsStyle}>
                   <div />
@@ -410,13 +408,13 @@ export default function TipsterBot() {
           {rec && (
             <div className="sec-outer">
               <div className="sec">🎯 Recomendación del Tipster</div>
-              <div className="rec-box" style={{ background: cDim, borderColor: cc + "40" }}>
+              <div className={"rec-box " + lvl}>
                 <div className="rec-pick-row">
-                  <div className="rec-pick" style={{ color: cc }}>{rec.pick}</div>
+                  <div className="rec-pick">{rec.pick}</div>
                   {rec.stake && <div className="rec-stake">{rec.stake}</div>}
                 </div>
                 <div className="conf-bar-wrap">
-                  <div className="conf-bar" style={{ width:(rec.confianza||0)+"%", background: cc }} />
+                  <div className="conf-bar" style={{ "--w": (rec.confianza || 0) + "%" }} />
                 </div>
                 {rec.resumen && (
                   <div className="rec-resumen">{rec.resumen}</div>
@@ -436,7 +434,7 @@ export default function TipsterBot() {
               <div className="sec">🔀 Picks alternativos</div>
               <div className="card">
                 {rec.picks_alt.map((p, i) => (
-                  <div key={i} className="alt-row" style={{ borderBottom: i < rec.picks_alt.length-1 ? "1px solid var(--bd)" : "none" }}>
+                  <div key={i} className="alt-row">
                     <span className="alt-mercado">{p.mercado}</span>
                     <span className="alt-right">
                       <span className="alt-cuota">{p.cuota}</span>
@@ -452,7 +450,7 @@ export default function TipsterBot() {
           {rec?.analisis_mercado && (
             <div className="sec-outer">
               <div className="sec">📉 Análisis de mercado</div>
-              <div className="card" style={{ fontSize:13, color:"var(--t2)", lineHeight:1.7 }}>
+              <div className="card prose">
                 {rec.analisis_mercado}
               </div>
             </div>
