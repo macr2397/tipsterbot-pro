@@ -14,6 +14,10 @@ export const config = { maxDuration: 60 };
 const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
 // Se puede cambiar sin tocar código: variable ANTHROPIC_MODEL en Vercel.
 const DEFAULT_MODEL = "claude-sonnet-5-5";
+// Los modelos 5.5 "piensan" antes de responder (viene activado por defecto) y esos tokens
+// cuentan dentro de max_tokens. Con 2000 la respuesta podía cortarse a medias.
+// Es solo un tope: se paga únicamente lo que el modelo realmente genera.
+const MAX_OUTPUT_TOKENS = 8000;
 // Vercel corta la función a los 60 s: se deja margen para contestar con un error claro.
 const TOTAL_BUDGET_MS = 56000;
 
@@ -936,7 +940,7 @@ async function claudeAnalysis(cfg, payload, { cols, mercadoCuotas, hasOdds }, t0
     },
     body: JSON.stringify({
       model,
-      max_tokens: 2000,
+      max_tokens: MAX_OUTPUT_TOKENS,
       system: systemPrompt(cfg),
       messages: [{ role: "user", content: userMsg }]
     })
@@ -956,6 +960,12 @@ async function claudeAnalysis(cfg, payload, { cols, mercadoCuotas, hasOdds }, t0
   }
 
   const data = await res.json();
+  // Si el modelo se quedó sin espacio (pensando + escribiendo), el JSON llega cortado o ni llega.
+  const cut = data.stop_reason === "max_tokens";
+  const cutMsg =
+    "La respuesta de Claude se cortó por longitud antes de terminar el análisis. " +
+    "Intenta de nuevo; si se repite, avisa para ampliar el límite de longitud.";
+  // La respuesta puede empezar con bloques de pensamiento: solo se lee el texto.
   const raw = (data.content || [])
     .filter(b => b.type === "text")
     .map(b => b.text)
@@ -964,11 +974,11 @@ async function claudeAnalysis(cfg, payload, { cols, mercadoCuotas, hasOdds }, t0
   const s = raw.indexOf("{");
   const e = raw.lastIndexOf("}");
   if (s === -1 || e <= s)
-    throw new AppError("Claude no devolvió el análisis en el formato esperado. Intenta de nuevo.", 502);
+    throw new AppError(cut ? cutMsg : "Claude no devolvió el análisis en el formato esperado. Intenta de nuevo.", 502);
   try {
     return JSON.parse(raw.slice(s, e + 1));
   } catch {
-    throw new AppError("Claude devolvió un análisis incompleto. Intenta de nuevo.", 502);
+    throw new AppError(cut ? cutMsg : "Claude devolvió un análisis incompleto. Intenta de nuevo.", 502);
   }
 }
 
