@@ -3,6 +3,7 @@
 // Backend seguro de TipsterBot Pro.
 //   1. Busca los dos equipos y sus últimos 5 partidos.
 //        • Fútbol GRATIS  → football-data.org (variable FOOTBALL_DATA_TOKEN)
+//        • NBA GRATIS     → BALLDONTLIE (variable BALLDONTLIE_API_KEY)
 //        • Fútbol / otros → API-Sports (API-Football, API-Basketball, API-Hockey, API-Baseball)
 //   2. Si hay un partido próximo entre ambos, trae las cuotas
 //        • The Odds API (gratis, variable ODDS_API_KEY, opcional) o API-Sports.
@@ -42,7 +43,7 @@ const clean = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
 
 // Red de seguridad: si alguna clave llegara a aparecer en un mensaje de error, se tapa antes de mostrarlo.
 const SECRET_VARS = [
-  "GEMINI_API_KEY", "ANTHROPIC_API_KEY", "FOOTBALL_DATA_TOKEN", "ODDS_API_KEY",
+  "GEMINI_API_KEY", "ANTHROPIC_API_KEY", "FOOTBALL_DATA_TOKEN", "ODDS_API_KEY", "BALLDONTLIE_API_KEY",
   "FOOTBALL_API_KEY", "BASKETBALL_API_KEY", "HOCKEY_API_KEY", "BASEBALL_API_KEY"
 ];
 function redactSecrets(text) {
@@ -1435,6 +1436,493 @@ async function loadOther(cfg, { team1, team2, league }) {
   };
 }
 
+/* ══ NBA 100% GRATIS: BALLDONTLIE + The Odds API ═══════════════════════
+   Se usa en baloncesto cuando existe la variable BALLDONTLIE_API_KEY y la liga es la NBA (o no se escribió
+   liga). Cualquier otra liga (Euroliga, WNBA…) sigue con API-Sports.
+   • BALLDONTLIE (plan gratis: equipos, jugadores y partidos con marcador, 5 consultas por minuto):
+     equipos, últimos 5 partidos y próximo partido. NO trae lesiones, alineaciones ni estadísticas por jugador.
+   • The Odds API (500 créditos gratis al mes, compartidos con el fútbol): cuotas de ganador del partido
+     (basketball_nba). Pedir el tablero de la NBA cuesta 1 crédito. Sin ODDS_API_KEY no hay cuotas.        */
+
+const BDL_BASE = "https://api.balldontlie.io/v1";
+const NBA_ODDS_KEY = "basketball_nba";
+const ET_TZ = "America/New_York"; // BALLDONTLIE fecha los partidos en hora del Este de EE. UU.
+const NBA_DAYS_BACK = 40;
+const NBA_DAYS_AHEAD = 14;
+
+// ¿La liga escrita es la NBA? Sin liga se asume que sí.
+function wantsNba(leagueText) {
+  const t = norm(leagueText);
+  if (!t) return true;
+  if (/\b(g league|summer league)\b/.test(t)) return false;
+  return /\bnba\b|national basketball/.test(t);
+}
+
+/* ── Cliente BALLDONTLIE ────────────────────────────────────────────── */
+
+function bdlError(status, body) {
+  const raw = body && (body.error || body.message);
+  const detail = typeof raw === "string" ? raw.slice(0, 160) : "";
+  let hint = "";
+  if (status === 401 || status === 403)
+    hint = "BALLDONTLIE no aceptó la BALLDONTLIE_API_KEY de Vercel: revisa que esté copiada completa (sin espacios ni comillas).";
+  else if (status === 429)
+    hint = "Plan gratis: máximo 5 consultas por minuto. Espera un minuto y vuelve a intentar.";
+  else if (status >= 500)
+    hint = "BALLDONTLIE está con fallas. Reintenta en unos minutos.";
+  const err = new AppError("BALLDONTLIE " + status + (detail ? ": " + detail : "") + (hint ? " → " + hint : ""), 502);
+  err.bdlStatus = status;
+  return err;
+}
+
+// La clave va en la cabecera Authorization, sin "Bearer". Las listas (team_ids[]) repiten el parámetro.
+async function bdlApi(path, params = {}) {
+  const key = process.env.BALLDONTLIE_API_KEY;
+  if (!key) throw new AppError("Falta la variable BALLDONTLIE_API_KEY en Vercel (gratis en app.balldontlie.io).", 500);
+  const url = new URL(BDL_BASE + path);
+  for (const [k, v] of Object.entries(params)) {
+    if (Array.isArray(v)) v.forEach(x => url.searchParams.append(k, String(x)));
+    else url.searchParams.set(k, String(v));
+  }
+  const get = ms => fetchWithTimeout(url.toString(), { headers: { Authorization: key } }, ms, "BALLDONTLIE");
+  let res;
+  try {
+    res = await get(12000);
+  } catch (e) {
+    // Una sola repetición si la consulta se quedó colgada.
+    if (!(e && e.timedOut)) throw e;
+    res = await get(10000);
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw bdlError(res.status, body);
+  if (!body || typeof body !== "object") throw new AppError("BALLDONTLIE devolvió una respuesta ilegible.", 502);
+  return body;
+}
+
+// Sigue la paginación (meta.next_cursor) hasta maxPages páginas; cada página gasta una de las 5 consultas por minuto.
+async function bdlList(path, params, maxPages) {
+  const rows = [];
+  let cursor = null;
+  for (let page = 0; page < maxPages; page++) {
+    const body = await bdlApi(path, cursor === null ? params : { ...params, cursor });
+    if (Array.isArray(body.data)) rows.push(...body.data);
+    const next = body.meta && body.meta.next_cursor;
+    if (next === undefined || next === null || next === "") return { rows, truncated: false };
+    cursor = next;
+  }
+  return { rows, truncated: true };
+}
+
+const bdlTeams = () =>
+  memo("bdl:teams", 12 * 3600e3, async () => {
+    const { rows } = await bdlList("/teams", {}, 2);
+    const list = rows
+      .filter(t => t && t.id != null && (t.full_name || t.name))
+      .map(t => ({
+        id: t.id,
+        name: t.full_name || [t.city, t.name].filter(Boolean).join(" "),
+        shortName: t.name || "",
+        tla: t.abbreviation || "",
+        city: t.city || "",
+        conference: t.conference || "",
+        logo: null,
+        country: null
+      }));
+    // Si la lista incluyera equipos que no son de la NBA actual (sin conferencia), se dejan solo los que la tienen.
+    const nba = list.filter(t => t.conference);
+    return nba.length >= 20 ? nba : list;
+  });
+
+/* ── Nombres de equipos de la NBA ─────────────────────────────────────── */
+
+// Cómo se suele escribir → apodo oficial (todo en minúsculas y sin tildes).
+const NBA_ALIAS = {
+  sixers: "76ers", philly: "76ers", cavs: "cavaliers", mavs: "mavericks", wolves: "timberwolves",
+  twolves: "timberwolves", blazers: "trail blazers", pels: "pelicans", dubs: "warriors", grizz: "grizzlies",
+  nugs: "nuggets", gs: "warriors", ny: "knicks", no: "pelicans", sa: "spurs", wsh: "wizards", pho: "suns", nj: "nets"
+};
+
+// Ciudades que en español se escriben distinto ("Nueva York" → New York).
+const NBA_ES = [
+  ["nueva york", "new york"], ["nueva orleans", "new orleans"], ["filadelfia", "philadelphia"],
+  ["ciudad de oklahoma", "oklahoma city"], ["fenix", "phoenix"], ["salt lake city", "utah"], ["salt lake", "utah"]
+];
+
+// Distancia de edición con intercambio de letras vecinas ("lakres" → "lakers" = 1).
+function editDistance(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev2 = null;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      let v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (prev2 && i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) v = Math.min(v, prev2[j - 2] + 1);
+      cur[j] = v;
+    }
+    prev2 = prev;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+// El equipo de la NBA que escribió el usuario: nombre completo, apodo ("Lakers"), siglas ("LAL"), apodos
+// de la calle ("Sixers"), ciudad en español ("Nueva York Knicks") o con una letra mal escrita ("Lakres").
+// Devuelve null si no hay ninguno; si la ciudad sola puede ser dos equipos ("Los Angeles"), lanza un error.
+function pickNbaTeam(teams, input) {
+  let q = " " + norm(input) + " ";
+  for (const [from, to] of NBA_ES) q = q.split(" " + from + " ").join(" " + to + " ");
+  q = norm(q);
+  if (!q) return null;
+  q = NBA_ALIAS[q] || (q === "la" ? "los angeles" : q);
+  const cityOf = t => { const c = norm(t.city); return c === "la" ? "los angeles" : c; }; // los Clippers figuran como "LA"
+  const scored = teams
+    .map(t => {
+      const full = norm(t.name);
+      const nick = norm(t.shortName);
+      const abbr = norm(t.tla);
+      const city = cityOf(t);
+      let s = 0;
+      if (q === full) s = 100;
+      else if (q === nick || q === abbr) s = 95;
+      else if (nick && (" " + q + " ").includes(" " + nick + " ")) s = 90;
+      else if (city && q === city) s = 60;
+      else if (nick) {
+        for (const w of q.split(" ").filter(x => x.length >= 4))
+          for (const n of nick.split(" ").filter(x => x.length >= 4)) {
+            const max = n.length >= 7 ? 2 : 1;
+            if (editDistance(w, n, max) <= max) s = 70;
+          }
+      }
+      return { t, s };
+    })
+    .filter(x => x.s >= 60)
+    .sort((a, b) => b.s - a.s);
+  if (!scored.length) return null;
+  const top = scored[0];
+  const tied = scored.filter(x => x.s === top.s);
+  if (tied.length > 1)
+    throw new AppError('"' + clean(input, 40) + '" puede ser ' + tied.map(x => x.t.name).join(" o ") + ". Escribe el nombre completo.", 400);
+  return {
+    team: top.t,
+    note: top.s === 70 ? 'Escribiste "' + clean(input, 40) + '"; usé "' + top.t.name + '". Si buscabas otro, escribe el nombre completo.' : null
+  };
+}
+
+async function nbaResolveTeams(team1, team2) {
+  const teams = await bdlTeams();
+  const r1 = pickNbaTeam(teams, team1);
+  const r2 = pickNbaTeam(teams, team2);
+  if (!r1 || !r2) {
+    const missing = [!r1 && team1, !r2 && team2].filter(Boolean).map(n => '"' + n + '"');
+    const err = new AppError(
+      "No encontré " + missing.join(" ni ") + " entre los equipos de la NBA (la versión gratis de baloncesto solo cubre la NBA). " +
+      "Escribe el nombre como aparece aquí: " + teams.map(t => t.name).join(", ") + ".",
+      404
+    );
+    err.notNba = true; // con una clave de API-Sports, el handler prueba ahí (Euroliga, etc.)
+    throw err;
+  }
+  return { t1: r1.team, t2: r2.team, notes: [r1.note, r2.note].filter(Boolean) };
+}
+
+/* ── Fechas (BALLDONTLIE usa la fecha del Este de EE. UU.) ─────────────── */
+
+const etDate = ms => {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", { timeZone: ET_TZ, year: "numeric", month: "2-digit", day: "2-digit" })
+      .formatToParts(new Date(ms)).map(x => [x.type, x.value])
+  );
+  return p.year + "-" + p.month + "-" + p.day;
+};
+const addDays = (dateStr, n) => new Date(Date.parse(dateStr + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+const daysBetween = (a, b) => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / 86400000);
+
+// "7:00 pm ET" de una fecha → instante UTC en milisegundos (o null). Respeta el horario de verano.
+function etToUtcMs(dateStr, timeText) {
+  const m = String(timeText || "").match(/(\d{1,2}):(\d{2})\s*([ap])\.?m/i);
+  const d = String(dateStr || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m || !d) return null;
+  const h = (parseInt(m[1], 10) % 12) + (m[3].toLowerCase() === "p" ? 12 : 0);
+  const guess = Date.UTC(+d[1], +d[2] - 1, +d[3], h, parseInt(m[2], 10));
+  try {
+    const p = Object.fromEntries(
+      new Intl.DateTimeFormat("en-US", {
+        timeZone: ET_TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+      }).formatToParts(new Date(guess)).map(x => [x.type, x.value])
+    );
+    const asEt = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute);
+    return guess + (guess - asEt);
+  } catch {
+    return null;
+  }
+}
+
+/* ── Partidos ─────────────────────────────────────────────────────────── */
+
+function bdlGame(r) {
+  if (!r || r.id == null || !r.home_team || !r.visitor_team || r.home_team.id == null || r.visitor_team.id == null) return null;
+  const date = String(r.date || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const state = norm(r.status_state); // final, scheduled, in progress, postponed…
+  const status = String(r.status || ""); // "Final", "7:00 pm ET", "3rd Qtr"…
+  const hs = Number(r.home_team_score);
+  const vs = Number(r.visitor_team_score);
+  const scored = r.home_team_score != null && r.visitor_team_score != null && Number.isFinite(hs) && Number.isFinite(vs) && hs + vs > 0;
+  const finished = (state === "final" || (!state && /^final/i.test(status))) && scored;
+  const isoStatus = /^\d{4}-\d{2}-\d{2}T/.test(status);
+  const upcoming = !finished && !r.postponed &&
+    (state === "scheduled" || (!state && (isoStatus || /\d{1,2}:\d{2}\s*[ap]\.?m/i.test(status))));
+  let ts = null;
+  let exact = false;
+  const iso = typeof r.datetime === "string" ? r.datetime : isoStatus ? status : null;
+  if (iso && Number.isFinite(Date.parse(iso))) {
+    ts = Date.parse(iso);
+    exact = true;
+  } else if (!finished) {
+    const e = etToUtcMs(date, status);
+    if (e !== null) { ts = e; exact = true; }
+  }
+  if (ts === null) ts = Date.parse(date + "T23:59:00Z"); // sin hora: se toma el final de ese día
+  return {
+    id: r.id, date, ts, exact, finished, upcoming,
+    ot: Number(r.period) > 4,
+    postseason: !!r.postseason,
+    cup: !!r.ist_stage,
+    home: { id: r.home_team.id, name: r.home_team.full_name || r.home_team.name || "?" },
+    away: { id: r.visitor_team.id, name: r.visitor_team.full_name || r.visitor_team.name || "?" },
+    hs, vs
+  };
+}
+
+// Partidos de los dos equipos entre dos fechas, en una sola consulta (se guarda 5 minutos).
+const bdlWindowGames = (ids, start, end) =>
+  memo("bdl:games:" + ids.slice().sort((a, b) => a - b).join(",") + ":" + start + ":" + end, 5 * 60e3, async () => {
+    const { rows } = await bdlList("/games", { "team_ids[]": ids, start_date: start, end_date: end, per_page: 100 }, 3);
+    const byId = new Map();
+    for (const r of rows) {
+      const g = bdlGame(r);
+      if (g && !byId.has(g.id)) byId.set(g.id, g);
+    }
+    return [...byId.values()];
+  });
+
+const ofTeam = (g, id) => g.home.id === id || g.away.id === id;
+
+// El orden de la API no está documentado: se ordena aquí (más reciente primero).
+const nbaLastFive = (games, id) =>
+  games
+    .filter(g => g.finished && ofTeam(g, id))
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.id - a.id))
+    .slice(0, 5);
+
+function nbaRow(g, teamId) {
+  const home = g.home.id === teamId;
+  const gf = home ? g.hs : g.vs;
+  const gc = home ? g.vs : g.hs;
+  return {
+    rival: (home ? g.away : g.home).name,
+    score: g.hs + "-" + g.vs + (g.ot ? " (OT)" : ""),
+    loc: home ? "L" : "V",
+    res: gf > gc ? "W" : gf < gc ? "L" : "D",
+    fecha: g.date,
+    competicion: g.postseason ? "NBA (playoffs)" : g.cup ? "NBA Cup" : "NBA",
+    gf, gc
+  };
+}
+
+// Próximo partido programado entre los dos equipos (el más cercano).
+function nbaUpcoming(games, idA, idB, nowMs) {
+  const list = games.filter(g =>
+    g.upcoming && g.ts >= nowMs - 6 * 3600e3 &&
+    ((g.home.id === idA && g.away.id === idB) || (g.home.id === idB && g.away.id === idA))
+  );
+  list.sort((a, b) => a.ts - b.ts);
+  return list[0] || null;
+}
+
+// Descanso de un equipo antes del partido: noches libres desde su último partido (0 = juega dos noches seguidas).
+function nbaRest(all, lastGame, id, refDate, hasNext) {
+  const gap = daysBetween(lastGame.date, refDate);
+  const out = { ultimo_partido: lastGame.date };
+  if (!hasNext) {
+    out.dias_desde_el_ultimo_partido = gap;
+    return out;
+  }
+  out.dias_de_descanso = Math.max(0, gap - 1);
+  out.segundo_partido_en_dos_noches = gap === 1;
+  out.partidos_en_los_7_dias_previos = all.filter(g => {
+    const d = daysBetween(g.date, refDate);
+    return g.finished && ofTeam(g, id) && d >= 1 && d <= 7;
+  }).length;
+  return out;
+}
+
+/* ── Cuotas de la NBA (The Odds API) ───────────────────────────────────── */
+
+// ¿El nombre de The Odds API ("Los Angeles Clippers") es este equipo? Se compara el apodo ("Clippers").
+const nickHit = (t, name) => !!t.shortName && (" " + norm(name) + " ").includes(" " + norm(t.shortName) + " ");
+
+// El partido de The Odds API que corresponde al de BALLDONTLIE: mismos equipos y misma hora (o mismo día).
+function findNbaOddsEvent(events, next, t1, t2) {
+  let best = null;
+  for (const ev of events) {
+    if (!ev || !ev.home_team || !ev.away_team) continue;
+    const pair =
+      (nickHit(t1, ev.home_team) && nickHit(t2, ev.away_team)) ||
+      (nickHit(t2, ev.home_team) && nickHit(t1, ev.away_team));
+    const ms = Date.parse(ev.commence_time);
+    if (!pair || !Number.isFinite(ms)) continue;
+    const diff = next.exact ? Math.abs(ms - next.ts) : Math.abs(daysBetween(etDate(ms), next.date)) * 86400000;
+    if (diff > (next.exact ? 12 * 3600e3 : 86400000)) continue;
+    if (!best || diff < best.diff) best = { ev, diff };
+  }
+  return best && best.ev;
+}
+
+// Cuotas por casa: "1" es t1 (el local) y "2" es t2 (el visitante).
+function nbaOddsFromEvent(ev, t1, t2) {
+  const found = {};
+  for (const bm of ev.bookmakers || []) {
+    const mk = (bm.markets || []).find(x => x && x.key === "h2h");
+    if (!mk) continue;
+    let p1 = null;
+    let p2 = null;
+    for (const oc of mk.outcomes || []) {
+      const price = Number(oc && oc.price);
+      if (!Number.isFinite(price) || price <= 1) continue;
+      const a = nickHit(t1, oc.name);
+      const b = nickHit(t2, oc.name);
+      if (a && !b) p1 = price;
+      else if (b && !a) p2 = price;
+    }
+    if (p1 && p2) found[bm.title || bm.key] = { "1": p1, "2": p2 };
+  }
+  return topBooks(found);
+}
+
+// Nunca lanza error: si no hay cuotas, el análisis sigue sin ellas y se explica por qué.
+async function nbaOdds(next, t1, t2, nowMs) {
+  const out = { cuotas: {}, avisos: [], notas: [] };
+  if (!process.env.ODDS_API_KEY) {
+    out.avisos.push("Sin cuotas: falta la variable ODDS_API_KEY en Vercel (se saca gratis en the-odds-api.com).");
+    return out;
+  }
+  const dias = (next.ts - nowMs) / 86400000;
+  if (dias > 7) {
+    out.avisos.push("El partido es dentro de " + Math.ceil(dias) + " días: las casas publican las cuotas solo unos días antes.");
+    return out;
+  }
+  let board;
+  try {
+    board = await oddsBoard(NBA_ODDS_KEY);
+  } catch (e) {
+    out.avisos.push("Sin cuotas. " + redactSecrets(e && e.message));
+    return out;
+  }
+  const ev = findNbaOddsEvent(board.events, next, t1, t2);
+  if (!ev) {
+    out.avisos.push("The Odds API aún no publica cuotas para este partido (suelen aparecer pocos días antes).");
+    return out;
+  }
+  out.cuotas = nbaOddsFromEvent(ev, t1, t2);
+  if (!Object.keys(out.cuotas).length)
+    out.avisos.push("The Odds API aún no tiene cuotas de ganador completas para este partido.");
+  if (board.remaining !== null && board.remaining <= 50)
+    out.notas.push("Te quedan " + board.remaining + " créditos de The Odds API este mes (500 gratis; se renuevan el día 1).");
+  return out;
+}
+
+// Lo que la IA debe saber de los datos de la NBA (se suma a la nota de baloncesto).
+const NBA_NOTE =
+  "En la NBA el descanso y las bajas pesan mucho: si 'descanso_y_calendario' indica que un equipo juega la segunda noche " +
+  "seguida o viene de muchos partidos en pocos días, tenlo en cuenta. Los datos gratuitos NO traen lesiones, alineaciones " +
+  "ni estadísticas por jugador: avísalo en 'alertas', usa solo lo que el usuario escriba en 'contexto_del_usuario' y baja la confianza.";
+
+/* ── Todo junto (misma forma de respuesta que loadFootballFD) ────────── */
+
+async function loadNbaFree(cfg, { team1, team2 }) {
+  const nowMs = Date.now();
+
+  /* 1. Equipos */
+  const found = await nbaResolveTeams(team1, team2);
+  let t1 = found.t1;
+  let t2 = found.t2;
+  if (t1.id === t2.id) throw new AppError("Elegiste el mismo equipo como local y visitante.", 400);
+  const avisos = [...found.notes];
+
+  /* 2. Partidos de los dos equipos en UNA consulta (últimos 40 días y próximos 14): el plan gratis solo deja
+        5 consultas por minuto. De ahí salen los últimos 5 terminados, el descanso y el próximo partido. */
+  const today = etDate(nowMs);
+  const all = await bdlWindowGames([t1.id, t2.id], addDays(today, -NBA_DAYS_BACK), addDays(today, NBA_DAYS_AHEAD));
+  let g1 = nbaLastFive(all, t1.id);
+  let g2 = nbaLastFive(all, t2.id);
+  const noRows = t => new AppError(
+    "BALLDONTLIE no tiene partidos terminados de " + t.name + " en los últimos " + NBA_DAYS_BACK +
+    " días (¿fuera de temporada, o la temporada aún no empieza?).",
+    422
+  );
+  if (!g1.length) throw noRows(t1);
+  if (!g2.length) throw noRows(t2);
+  let s1 = aggregate(g1.map(g => nbaRow(g, t1.id)));
+  let s2 = aggregate(g2.map(g => nbaRow(g, t2.id)));
+
+  const few = [[t1, g1], [t2, g2]].filter(([, g]) => g.length < 5).map(([t, g]) => t.name + " (" + g.length + ")");
+  if (few.length)
+    avisos.push("Hay menos de 5 partidos terminados de " + few.join(" y ") + " en los últimos " + NBA_DAYS_BACK + " días: la muestra es muy pequeña.");
+
+  /* 3. Próximo partido y cuotas (opcionales: si faltan, se avisa) */
+  const next = nbaUpcoming(all, t1.id, t2.id, nowMs);
+  let cuotas = {};
+  const notas = [];
+  if (!next) {
+    avisos.push(
+      "No hay un partido próximo programado entre ambos en los próximos " + NBA_DAYS_AHEAD +
+      " días en BALLDONTLIE: el análisis usa solo la forma reciente y no incluye cuotas."
+    );
+  } else {
+    // Las cuotas 1 / 2 pertenecen al local y visitante OFICIALES del partido.
+    if (next.home.id === t2.id) {
+      [t1, t2] = [t2, t1];
+      [s1, s2] = [s2, s1];
+      [g1, g2] = [g2, g1];
+      avisos.push(
+        "BALLDONTLIE lista a " + t1.name + " como local y a " + t2.name +
+        " como visitante en este partido; se ordenaron así para que las cuotas 1 / 2 coincidan."
+      );
+    }
+    const od = await nbaOdds(next, t1, t2, nowMs);
+    cuotas = od.cuotas;
+    avisos.push(...od.avisos);
+    notas.push(...od.notas);
+  }
+
+  avisos.push(
+    "Sin lesiones ni alineaciones: los datos gratuitos no las incluyen y en la NBA una baja importante cambia el partido. " +
+    "Si sabes de alguna, escríbela en «Contexto adicional» y vuelve a analizar."
+  );
+
+  const ref = next ? next.date : today;
+  const comp = next && next.postseason ? "NBA (playoffs)" : next && next.cup ? "NBA Cup" : "NBA";
+  return {
+    t1, t2, s1, s2, avisos, notas, prediccion: null, cuotas, planLimited: false,
+    cols: ["1", "2"],
+    mercadoCuotas: "Ganador del partido (local / visitante)",
+    when: !next ? { fecha: null, hora: null } : next.exact ? localDateTime(new Date(next.ts).toISOString()) : { fecha: next.date, hora: null },
+    estadio: null,
+    competicion: comp,
+    liga: { nombre: comp, logo: null },
+    payloadExtra: {
+      descanso_y_calendario: {
+        fecha_de_referencia: ref,
+        nota: "Días contados con la fecha del Este de EE. UU. (ET), la que usa la NBA.",
+        local: nbaRest(all, g1[0], t1.id, ref, !!next),
+        visitante: nbaRest(all, g2[0], t2.id, ref, !!next)
+      }
+    }
+  };
+}
+
 /* ══ CLAUDE ════════════════════════════════════════════════════════════ */
 
 function anthropicError(status, detail, model) {
@@ -1789,12 +2277,18 @@ export default async function handler(req, res) {
 
     // Se validan las claves ANTES de gastar consultas de las APIs de datos.
     // Fútbol: con FOOTBALL_DATA_TOKEN se usan los datos gratis de football-data.org.
+    // Baloncesto: con BALLDONTLIE_API_KEY y liga NBA (o sin liga) se usan los datos gratis de BALLDONTLIE.
     const freeFootball = cfg.key === "futbol" && !!process.env.FOOTBALL_DATA_TOKEN;
-    if (!freeFootball && !apiKeyFor(cfg))
+    const freeNba = cfg.key === "baloncesto" && !!process.env.BALLDONTLIE_API_KEY && wantsNba(league);
+    if (!freeFootball && !freeNba && !apiKeyFor(cfg))
       throw new AppError(
         cfg.key === "futbol"
           ? "Falta la variable FOOTBALL_DATA_TOKEN en Vercel (gratis en football-data.org), o FOOTBALL_API_KEY si usas API-Football (Settings → Environment Variables)."
-          : "Falta la variable FOOTBALL_API_KEY en Vercel (Settings → Environment Variables).",
+          : cfg.key === "baloncesto"
+            ? process.env.BALLDONTLIE_API_KEY
+              ? "La versión gratis de baloncesto solo cubre la NBA. Para «" + league + "» hace falta FOOTBALL_API_KEY (API-Sports) en Vercel (Settings → Environment Variables)."
+              : "Falta la variable BALLDONTLIE_API_KEY en Vercel (gratis en app.balldontlie.io) para analizar la NBA, o FOOTBALL_API_KEY si usas API-Sports (Settings → Environment Variables)."
+            : "Falta la variable FOOTBALL_API_KEY en Vercel (Settings → Environment Variables).",
         500
       );
     const provider = aiProvider();
@@ -1805,24 +2299,42 @@ export default async function handler(req, res) {
       );
 
     /* 1-3. Datos reales: equipos, últimos 5, próximo partido, cuotas */
-    const data = cfg.key === "futbol"
-      ? await (freeFootball ? loadFootballFD : loadFootball)(cfg, { team1, team2, league })
-      : await loadOther(cfg, { team1, team2, league });
+    const args = { team1, team2, league };
+    let nbaFree = freeNba;
+    let data;
+    if (cfg.key === "futbol") {
+      data = await (freeFootball ? loadFootballFD : loadFootball)(cfg, args);
+    } else if (freeNba) {
+      try {
+        data = await loadNbaFree(cfg, args);
+      } catch (e) {
+        // Con una clave de API-Sports, un equipo que no es de la NBA (Euroliga, etc.) se busca ahí.
+        if (!(e && e.notNba && apiKeyFor(cfg))) throw e;
+        nbaFree = false;
+        data = await loadOther(cfg, args);
+      }
+    } else {
+      data = await loadOther(cfg, args);
+    }
     const { t1, t2, s1, s2, avisos, prediccion, cuotas } = data;
     const hasOdds = Object.keys(cuotas).length > 0;
     const tz = process.env.APP_TIMEZONE || "America/Tegucigalpa";
+    // Con los datos gratis de la NBA no hay lesiones: la IA recibe esa advertencia y un tope de confianza menor.
+    const aiCfg = nbaFree ? { ...cfg, maxConf: 70, nota: cfg.nota + " " + NBA_NOTE } : cfg;
 
     /* 4. Análisis de Claude con datos reales */
     const payload = {
       partido: t1.name + " (local) vs " + t2.name + " (visitante)",
       competicion: data.competicion || league || "No especificada",
-      fecha: data.when.fecha ? data.when.fecha + " " + data.when.hora + " (" + tz + ")" : "Sin partido próximo programado",
+      fecha: data.when.fecha
+        ? data.when.fecha + (data.when.hora ? " " + data.when.hora + " (" + tz + ")" : "")
+        : "Sin partido próximo programado",
       estadio: data.estadio,
       mercado_de_interes: market,
       cuota_objetivo_del_usuario: cuota || null,
       contexto_del_usuario: ctx || null,
-      local: compactTeam(cfg, t1.name, s1),
-      visitante: compactTeam(cfg, t2.name, s2)
+      local: compactTeam(aiCfg, t1.name, s1),
+      visitante: compactTeam(aiCfg, t2.name, s2)
     };
     if (cfg.key === "futbol") {
       if (!freeFootball) payload.prediccion_api_football = prediccion;
@@ -1831,10 +2343,11 @@ export default async function handler(req, res) {
       payload.mercado_de_las_cuotas = hasOdds ? data.mercadoCuotas : null;
       payload.cuotas_por_casa = hasOdds ? cuotas : null;
     }
+    if (data.payloadExtra) Object.assign(payload, data.payloadExtra);
     payload.avisos_de_datos = avisos;
 
     const ai = await aiAnalysis(
-      provider, cfg, payload, { cols: data.cols, mercadoCuotas: data.mercadoCuotas, hasOdds }, t0
+      provider, aiCfg, payload, { cols: data.cols, mercadoCuotas: data.mercadoCuotas, hasOdds }, t0
     );
     const analisis = ai.analisis;
 
@@ -1872,7 +2385,10 @@ export default async function handler(req, res) {
       cuotas_mercado: hasOdds ? data.mercadoCuotas : null,
       mejor,
       analisis,
-      meta: { datos: freeFootball ? "football-data.org + The Odds API" : "API-Sports", ia: ai.ia }
+      meta: {
+        datos: freeFootball ? "football-data.org + The Odds API" : nbaFree ? "BALLDONTLIE + The Odds API" : "API-Sports",
+        ia: ai.ia
+      }
     });
   } catch (err) {
     console.error("[analyze]", redactSecrets(err && err.message));
