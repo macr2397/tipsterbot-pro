@@ -1,11 +1,13 @@
 // pages/api/analyze.js
 // ─────────────────────────────────────────────────────────────────────
 // Backend seguro de TipsterBot Pro.
-//   1. Busca los dos equipos y sus últimos 5 partidos en API-Sports
-//      (API-Football, API-Basketball, API-Hockey o API-Baseball).
+//   1. Busca los dos equipos y sus últimos 5 partidos.
+//        • Fútbol GRATIS  → football-data.org (variable FOOTBALL_DATA_TOKEN)
+//        • Fútbol / otros → API-Sports (API-Football, API-Basketball, API-Hockey, API-Baseball)
 //   2. Si hay un partido próximo entre ambos, trae las cuotas
-//      (y la predicción de la API, solo en fútbol).
-//   3. Le pasa esos datos reales a Claude para que escriba el análisis.
+//        • The Odds API (gratis, variable ODDS_API_KEY, opcional) o API-Sports.
+//   3. Le pasa esos datos reales a una IA para que escriba el análisis
+//        • Gemini (gratis, variable GEMINI_API_KEY) o Claude (ANTHROPIC_API_KEY).
 // Las API keys viven solo aquí (variables de entorno de Vercel).
 // ─────────────────────────────────────────────────────────────────────
 
@@ -21,6 +23,12 @@ const MAX_OUTPUT_TOKENS = 8000;
 // Vercel corta la función a los 60 s: se deja margen para contestar con un error claro.
 const TOTAL_BUDGET_MS = 56000;
 
+// Gemini (plan gratis). Se prueban en orden: si el primero ya gastó su cuota gratis del día, o
+// ya no existe, se sigue con el siguiente. Se puede cambiar con la variable GEMINI_MODEL en Vercel
+// (un nombre o varios separados por coma).
+const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/";
+const GEMINI_DEFAULT_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
+
 /* ── Error con mensaje claro para mostrar en pantalla ──────────────── */
 class AppError extends Error {
   constructor(message, status = 500) {
@@ -31,6 +39,20 @@ class AppError extends Error {
 
 /* ── Utilidades ─────────────────────────────────────────────────────── */
 const clean = (v, max) => String(v == null ? "" : v).trim().slice(0, max);
+
+// Red de seguridad: si alguna clave llegara a aparecer en un mensaje de error, se tapa antes de mostrarlo.
+const SECRET_VARS = [
+  "GEMINI_API_KEY", "ANTHROPIC_API_KEY", "FOOTBALL_DATA_TOKEN", "ODDS_API_KEY",
+  "FOOTBALL_API_KEY", "BASKETBALL_API_KEY", "HOCKEY_API_KEY", "BASEBALL_API_KEY"
+];
+function redactSecrets(text) {
+  let out = String(text == null ? "" : text);
+  for (const v of SECRET_VARS) {
+    const secret = process.env[v];
+    if (secret && secret.length >= 8) out = out.split(secret).join("***");
+  }
+  return out;
+}
 
 const norm = s =>
   String(s || "")
@@ -479,6 +501,563 @@ function bestFor(cuotas, col) {
   return best;
 }
 
+/* ══ FÚTBOL 100% GRATIS: football-data.org + The Odds API ═══════════════
+   Se usa cuando existe la variable FOOTBALL_DATA_TOKEN; sin ella el fútbol sigue con API-Football.
+   • football-data.org (plan gratis: 12 competiciones y 10 consultas por minuto):
+     equipos, últimos 5 partidos y próximo partido.
+   • The Odds API (plan gratis: 500 créditos al mes): cuotas 1X2 de varias casas. Pedir las cuotas
+     de una liga cuesta 1 crédito. La clave ODDS_API_KEY es opcional: sin ella no hay cuotas.   */
+
+const FD_BASE = "https://api.football-data.org/v4";
+const ODDS_BASE = "https://api.the-odds-api.com/v4";
+
+// Las 12 competiciones del plan gratis de football-data.org, con la clave de The Odds API de
+// cada una y los nombres con los que se suelen escribir (en minúsculas y sin tildes).
+const FD_COMPETITIONS = [
+  { code: "PL",  nombre: "Premier League",   odds: "soccer_epl",                        alias: ["premier league", "premier", "epl", "liga inglesa"] },
+  { code: "ELC", nombre: "Championship",     odds: "soccer_efl_champ",                  alias: ["championship", "efl championship"] },
+  { code: "PD",  nombre: "La Liga",          odds: "soccer_spain_la_liga",              alias: ["la liga", "laliga", "liga espanola", "liga de espana", "primera division", "liga ea sports"] },
+  { code: "BL1", nombre: "Bundesliga",       odds: "soccer_germany_bundesliga",         alias: ["bundesliga", "liga alemana"] },
+  { code: "SA",  nombre: "Serie A",          odds: "soccer_italy_serie_a",              alias: ["serie a", "liga italiana"] },
+  { code: "FL1", nombre: "Ligue 1",          odds: "soccer_france_ligue_one",           alias: ["ligue 1", "ligue1", "liga francesa"] },
+  { code: "DED", nombre: "Eredivisie",       odds: "soccer_netherlands_eredivisie",     alias: ["eredivisie", "liga holandesa", "liga de paises bajos"] },
+  { code: "PPL", nombre: "Primeira Liga",    odds: "soccer_portugal_primeira_liga",     alias: ["primeira liga", "liga portugal", "liga portuguesa"] },
+  { code: "BSA", nombre: "Brasileirão",      odds: "soccer_brazil_campeonato",          alias: ["brasileirao", "brasileirao serie a", "serie a brasil", "serie a de brasil", "campeonato brasileiro", "liga brasilena"] },
+  { code: "CL",  nombre: "Champions League", odds: "soccer_uefa_champs_league",         alias: ["champions league", "champions", "uefa champions league", "liga de campeones", "ucl"] },
+  { code: "EC",  nombre: "Eurocopa",         odds: "soccer_uefa_european_championship", alias: ["eurocopa", "euro", "european championship", "uefa euro"] },
+  { code: "WC",  nombre: "Mundial",          odds: "soccer_fifa_world_cup",             alias: ["mundial", "copa del mundo", "world cup", "fifa world cup"] }
+];
+const FD_COVERAGE = FD_COMPETITIONS.map(c => c.nombre).join(", ");
+
+// La liga que escribió el usuario → competición (gana el nombre más largo: "serie a brasil" > "serie a").
+function competitionFromText(text) {
+  const t = " " + norm(text) + " ";
+  let best = null;
+  for (const c of FD_COMPETITIONS)
+    for (const a of c.alias)
+      if (t.includes(" " + a + " ") && (!best || a.length > best.len)) best = { c, len: a.length };
+  return best ? best.c : null;
+}
+
+/* ── Memoria de la instancia ────────────────────────────────────────────
+   Vive mientras Vercel mantenga la función "caliente". Evita gastar otra vez las 10 consultas
+   por minuto de football-data.org y los créditos de The Odds API al repetir un análisis.   */
+const memoStore = new Map();
+const MEMO_MAX = 300;
+function memo(key, ttlMs, load) {
+  const hit = memoStore.get(key);
+  if (hit && hit.promise) return hit.promise;
+  if (hit && Date.now() - hit.at < ttlMs) return Promise.resolve(hit.value);
+  const promise = Promise.resolve().then(load).then(
+    value => { memoStore.set(key, { at: Date.now(), value }); return value; },
+    err => { memoStore.delete(key); throw err; }
+  );
+  memoStore.set(key, { promise });
+  if (memoStore.size > MEMO_MAX) memoStore.delete(memoStore.keys().next().value);
+  return promise;
+}
+
+/* ── Cliente football-data.org ──────────────────────────────────────── */
+
+function fdError(status, detail) {
+  const text = String(detail || "").slice(0, 200);
+  let hint = "";
+  if (status === 429)
+    hint = "Plan gratis: máximo 10 consultas por minuto. Espera un minuto y reintenta.";
+  else if (status === 403)
+    hint = "football-data.org no dejó pasar la consulta: revisa que FOOTBALL_DATA_TOKEN esté copiada completa (sin espacios) en Vercel.";
+  else if ((status === 400 || status === 401) && /token|key|auth/i.test(text))
+    hint = "La FOOTBALL_DATA_TOKEN de Vercel no es válida.";
+  else if (status >= 500)
+    hint = "football-data.org está con fallas. Reintenta en unos minutos.";
+  const err = new AppError("football-data.org " + status + (text ? ": " + text : "") + (hint ? " → " + hint : ""), 502);
+  err.fdStatus = status;
+  return err;
+}
+
+async function fdApi(path, params = {}) {
+  const token = process.env.FOOTBALL_DATA_TOKEN;
+  if (!token) throw new AppError("Falta la variable FOOTBALL_DATA_TOKEN en Vercel.", 500);
+  const url = new URL(FD_BASE + path);
+  Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, String(v)));
+  const res = await fetchWithTimeout(url.toString(), { headers: { "X-Auth-Token": token } }, 12000);
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw fdError(res.status, body && (body.message || body.error));
+  if (!body || typeof body !== "object") throw new AppError("football-data.org devolvió una respuesta ilegible.", 502);
+  return body;
+}
+
+// 400 / 403 / 404 = esa consulta concreta no existe o no está permitida; 429, caídas y red = no vale seguir.
+const isSoftFd = e => e instanceof AppError && (e.fdStatus === 400 || e.fdStatus === 403 || e.fdStatus === 404);
+
+/* ── Nombres de equipos ───────────────────────────────────────────────── */
+
+// Palabras que no identifican al club ("FC", "Club", "de"…): se ignoran al comparar nombres.
+const NAME_NOISE = new Set([
+  "fc", "cf", "afc", "sc", "ac", "as", "ssc", "sv", "fk", "cd", "ud", "rc", "rcd", "ca", "sk", "bv", "vfb", "vfl",
+  "tsg", "fsv", "club", "de", "del", "la", "the", "and", "y", "e", "1", "04", "05", "96", "1846", "1899", "1900"
+]);
+const nameTokens = s => norm(s).split(" ").filter(w => w && !NAME_NOISE.has(w));
+
+// Apodos y nombres en español/inglés que la API escribe distinto → palabra que sí aparece en su nombre.
+const NICKNAMES = {
+  "man utd": "manchester united", "man united": "manchester united", "manchester utd": "manchester united",
+  "spurs": "tottenham", "wolves": "wolverhampton", "newcastle": "newcastle united",
+  "barca": "barcelona", "atleti": "atletico madrid", "atl madrid": "atletico madrid",
+  "bayern munich": "bayern", "bayern munchen": "bayern", "bayern de munich": "bayern",
+  "inter milan": "inter", "internazionale": "inter", "inter de milan": "inter",
+  "psg": "paris saint germain", "paris sg": "paris saint germain",
+  "juve": "juventus", "gladbach": "monchengladbach", "cologne": "koln",
+  "sporting lisbon": "sporting", "sporting cp": "sporting", "sporting de lisboa": "sporting",
+  "athletic bilbao": "athletic", "athletic de bilbao": "athletic", "athletic club bilbao": "athletic",
+  "benfica lisbon": "benfica", "benfica lisboa": "benfica", "rennes": "rennais",
+  "psv eindhoven": "psv", "ajax amsterdam": "ajax", "feyenoord rotterdam": "feyenoord", "az alkmaar": "az"
+};
+
+// Comparación entre dos nombres de la API (cuotas ↔ partidos). 100 = mismo nombre; 80 = uno contiene al otro como palabras completas; 60 = cada palabra de uno
+// es el comienzo de una del otro ("juve" → "juventus"); 50 = comparten una palabra larga; 0 = nada.
+function nameSim(a, b) {
+  const ta = nameTokens(a);
+  const tb = nameTokens(b);
+  if (!ta.length || !tb.length) return 0;
+  const A = ta.join(" ");
+  const B = tb.join(" ");
+  if (A === B) return 100;
+  const [sh, lo] = A.length <= B.length ? [A, B] : [B, A];
+  if (sh.length >= 4 && (" " + lo + " ").includes(" " + sh + " ")) return 80;
+  const [qs, ns] = ta.length <= tb.length ? [ta, tb] : [tb, ta];
+  if (qs.every(w => ns.some(x => x === w || (w.length >= 4 && x.startsWith(w))))) return 60;
+  if (ta.some(w => w.length >= 4 && tb.includes(w))) return 50;
+  return 0;
+}
+
+const variantsOf = t => [t.name, t.shortName, t.tla].filter(Boolean);
+const teamSim = (t, name) => Math.max(0, ...variantsOf(t).map(n => nameSim(n, name)));
+
+// Lo que escribió el usuario contra un nombre oficial: todas las palabras escritas deben estar en
+// el nombre ("athletic" → "Athletic Club"), pero sobrar palabras lo descarta ("Inter Miami" ≠ "Inter").
+function querySim(official, query) {
+  const tq = nameTokens(query);
+  const tc = nameTokens(official);
+  if (!tq.length || !tc.length) return 0;
+  const Q = tq.join(" ");
+  const C = tc.join(" ");
+  if (Q === C) return 100;
+  if (Q.length >= 4 && (" " + C + " ").includes(" " + Q + " ")) return 80;
+  if (tq.every(w => tc.some(x => x === w || (w.length >= 4 && x.startsWith(w))))) return 60;
+  return 0;
+}
+
+// El equipo que mejor coincide con lo que escribió el usuario (mínimo 60), o null.
+function pickFdTeam(pool, name) {
+  const key = norm(name);
+  const target = NICKNAMES[key] || ALIAS[key] || name;
+  const scored = pool
+    .map(t => ({ t, s: Math.max(0, ...variantsOf(t).map(n => querySim(n, target))) }))
+    .filter(x => x.s >= 60);
+  if (!scored.length) return null;
+  const len = x => nameTokens(x.t.name).join(" ").length;
+  scored.sort((a, b) => b.s - a.s || len(a) - len(b));
+  const top = scored[0];
+  const rivals = scored.filter(x => x !== top && x.s === top.s);
+  return {
+    team: top.t,
+    note: top.s < 100 && rivals.length
+      ? 'Había varios equipos parecidos a "' + name + '" y usé "' + top.t.name + '". Si buscabas otro, escribe el nombre completo.'
+      : null
+  };
+}
+
+const fdTeamOf = t => ({
+  id: t.id,
+  name: t.name || t.shortName || "",
+  shortName: t.shortName || "",
+  tla: t.tla || "",
+  logo: t.crest || null,
+  country: t.area || null
+});
+const fdTeamList = list =>
+  (Array.isArray(list) ? list : []).filter(t => t && t.id != null && (t.name || t.shortName)).map(fdTeamOf);
+
+const fdCompetitionTeams = code =>
+  memo("fd:comp-teams:" + code, 12 * 3600e3, async () =>
+    fdTeamList((await fdApi("/competitions/" + code + "/teams")).teams));
+
+const fdAllTeams = () =>
+  memo("fd:all-teams", 12 * 3600e3, async () => {
+    const out = [];
+    for (let offset = 0; offset < 1000; offset += 500) {
+      let j;
+      try {
+        j = await fdApi("/teams", { limit: 500, offset });
+      } catch (e) {
+        // Si la API no aceptara limit/offset, se pide la lista sin parámetros (una sola página).
+        if (offset === 0 && e && e.fdStatus === 400) j = await fdApi("/teams");
+        else throw e;
+      }
+      const list = Array.isArray(j.teams) ? j.teams : [];
+      out.push(...list);
+      if (list.length < 500) break;
+    }
+    return fdTeamList(out);
+  });
+
+// Primero se busca en la liga que escribió el usuario (1 consulta, pocos equipos); si falta
+// alguno, en la lista completa de equipos del plan gratis.
+async function fdResolveTeams(team1, team2, league) {
+  const comp = competitionFromText(league);
+  let r1 = null;
+  let r2 = null;
+  let leagueListWorked = false;
+  if (comp) {
+    try {
+      const pool = await fdCompetitionTeams(comp.code);
+      leagueListWorked = true;
+      r1 = pickFdTeam(pool, team1);
+      r2 = pickFdTeam(pool, team2);
+    } catch (e) {
+      if (!isSoftFd(e)) throw e;
+    }
+  }
+  const notFound = () => {
+    const missing = [!r1 && team1, !r2 && team2].filter(Boolean).map(n => '"' + n + '"');
+    return new AppError(
+      "No encontré " + missing.join(" ni ") + " en los datos gratuitos de football-data.org. Solo cubre: " +
+      FD_COVERAGE + " (no incluye Liga MX, MLS ni otras ligas). Revisa el nombre o escribe también la liga.",
+      404
+    );
+  };
+  if (!r1 || !r2) {
+    let all;
+    try {
+      all = await fdAllTeams();
+    } catch (e) {
+      if (!isSoftFd(e)) throw e;
+      // La búsqueda en todas las ligas no está disponible: si la liga escrita sí respondió, el equipo
+      // simplemente no está ahí; si no, se explica cómo evitar esa búsqueda.
+      if (leagueListWorked) throw notFound();
+      throw new AppError(
+        e.message + " Si tu token es correcto, escribe también la liga (por ejemplo «Premier League»): así los equipos se buscan por competición.",
+        e.status || 502
+      );
+    }
+    r1 = r1 || pickFdTeam(all, team1);
+    r2 = r2 || pickFdTeam(all, team2);
+  }
+  if (!r1 || !r2) throw notFound();
+  return { t1: r1.team, t2: r2.team, notes: [r1.note, r2.note].filter(Boolean) };
+}
+
+/* ── Partidos ─────────────────────────────────────────────────────────── */
+
+const isFdFinished = m =>
+  !!(m && m.status === "FINISHED" && m.homeTeam && m.awayTeam && m.score && m.score.fullTime &&
+     Number.isFinite(m.score.fullTime.home) && Number.isFinite(m.score.fullTime.away) &&
+     Number.isFinite(Date.parse(m.utcDate)));
+
+const FD_PENDING = new Set(["SCHEDULED", "TIMED"]);
+
+// Marcador sin la tanda de penales (así se cuentan los goles del partido).
+function fdGoals(sc) {
+  const ft = (sc && sc.fullTime) || {};
+  let h = ft.home;
+  let a = ft.away;
+  if (sc && sc.duration === "PENALTY_SHOOTOUT") {
+    const rt = sc.regularTime;
+    const et = sc.extraTime;
+    const pen = sc.penalties;
+    const n = v => (Number.isFinite(v) ? v : 0);
+    if (rt && Number.isFinite(rt.home) && Number.isFinite(rt.away)) {
+      h = n(rt.home) + n(et && et.home);
+      a = n(rt.away) + n(et && et.away);
+    } else if (pen && Number.isFinite(pen.home) && Number.isFinite(pen.away) && h - pen.home >= 0 && a - pen.away >= 0) {
+      h -= pen.home;
+      a -= pen.away;
+    }
+  }
+  return [h, a];
+}
+
+// Temporadas a pedir (football-data las nombra por el año en que EMPIEZAN). De julio a diciembre
+// la de este año; de enero a junio puede ser la de este año (Brasil) o la del año pasado (Europa),
+// así que se piden las dos a la vez. Si faltan partidos, una segunda ronda con la anterior.
+function fdSeasonWaves(now) {
+  const y = now.getUTCFullYear();
+  return now.getUTCMonth() >= 6 ? [[y], [y - 1]] : [[y, y - 1], [y - 2]];
+}
+
+const fdSeasonMatches = (teamId, season) =>
+  memo("fd:matches:" + teamId + ":" + season, 10 * 60e3, async () => {
+    const j = await fdApi("/teams/" + teamId + "/matches", { season });
+    return Array.isArray(j.matches) ? j.matches : [];
+  });
+
+// Todos los partidos del equipo (terminados y por jugar) de las temporadas necesarias.
+// Se detiene en cuanto hay 5 terminados. Un error en una temporada se tolera si otra respondió.
+async function fdTeamMatches(teamId, now) {
+  const byId = new Map();
+  let ok = 0;
+  let hardErr = null;
+  let softErr = null;
+  let incomplete = false;
+  for (const wave of fdSeasonWaves(now)) {
+    const results = await Promise.allSettled(wave.map(season => fdSeasonMatches(teamId, season)));
+    for (const r of results) {
+      if (r.status === "fulfilled") {
+        ok++;
+        for (const m of r.value) if (m && m.id != null) byId.set(m.id, m);
+      } else if (isSoftFd(r.reason)) softErr = softErr || r.reason;
+      else hardErr = hardErr || r.reason;
+    }
+    if ([...byId.values()].filter(isFdFinished).length >= 5) break;
+  }
+  if (!ok) throw hardErr || softErr;
+  if (hardErr && [...byId.values()].filter(isFdFinished).length < 5) incomplete = true;
+  return { matches: [...byId.values()], incomplete };
+}
+
+const fdLastFive = matches =>
+  matches.filter(isFdFinished).sort((a, b) => Date.parse(b.utcDate) - Date.parse(a.utcDate)).slice(0, 5);
+
+// Próximo partido programado entre los dos equipos (el más cercano).
+function fdUpcoming(matches, idA, idB, nowMs) {
+  const list = matches.filter(m => {
+    if (!m || !m.homeTeam || !m.awayTeam || !FD_PENDING.has(m.status)) return false;
+    const ms = Date.parse(m.utcDate);
+    if (!Number.isFinite(ms) || ms < nowMs - 6 * 3600e3) return false;
+    return (m.homeTeam.id === idA && m.awayTeam.id === idB) || (m.homeTeam.id === idB && m.awayTeam.id === idA);
+  });
+  list.sort((a, b) => Date.parse(a.utcDate) - Date.parse(b.utcDate));
+  return list[0] || null;
+}
+
+function fdRow(m, teamId) {
+  const home = m.homeTeam.id === teamId;
+  const other = home ? m.awayTeam : m.homeTeam;
+  const sc = m.score || {};
+  const [gh, ga] = fdGoals(sc);
+  const gf = home ? gh : ga;
+  const gc = home ? ga : gh;
+  let res;
+  if (sc.winner === "HOME_TEAM") res = home ? "W" : "L";
+  else if (sc.winner === "AWAY_TEAM") res = home ? "L" : "W";
+  else if (sc.winner === "DRAW") res = "D";
+  else res = gf > gc ? "W" : gf < gc ? "L" : "D";
+  return {
+    rival: other.name || other.shortName || "?",
+    score: gh + "-" + ga + (sc.duration === "PENALTY_SHOOTOUT" ? " (pen)" : ""),
+    loc: home ? "L" : "V",
+    res,
+    fecha: String(m.utcDate).slice(0, 10),
+    competicion: (m.competition && m.competition.name) || "",
+    gf, gc
+  };
+}
+
+const summarizeFd = (rows, teamId) => aggregate(rows.map(m => fdRow(m, teamId)));
+
+/* ── Cuotas: The Odds API ─────────────────────────────────────────────── */
+
+function oddsError(status, body) {
+  const code = String((body && body.error_code) || "");
+  const msg = String((body && body.message) || "").slice(0, 160);
+  let hint = "";
+  if (code === "OUT_OF_USAGE_CREDITS" || /usage (quota|credit)/i.test(msg))
+    hint = "Se acabaron los 500 créditos gratis de este mes (se renuevan el día 1).";
+  else if (code === "INVALID_KEY" || status === 401)
+    hint = "La ODDS_API_KEY de Vercel no es válida.";
+  else if (status === 429 || code === "EXCEEDED_FREQ_LIMIT")
+    hint = "Demasiadas consultas seguidas; espera unos segundos.";
+  else if (status === 404 || code === "UNKNOWN_SPORT")
+    hint = "No tiene cuotas de esta competición ahora (¿fuera de temporada?).";
+  return new AppError("The Odds API " + status + (msg ? ": " + msg : "") + (hint ? " → " + hint : ""), 502);
+}
+
+// Todos los partidos próximos de una liga con sus cuotas 1X2 (1 crédito). Se guarda 5 minutos.
+function oddsBoard(sportKey) {
+  const regions = String(process.env.ODDS_REGIONS || "eu").replace(/[^a-z0-9,]/gi, "") || "eu";
+  return memo("odds:" + sportKey + ":" + regions, 5 * 60e3, async () => {
+    const url = new URL(ODDS_BASE + "/sports/" + sportKey + "/odds");
+    url.searchParams.set("apiKey", process.env.ODDS_API_KEY);
+    url.searchParams.set("regions", regions);
+    url.searchParams.set("markets", "h2h");
+    url.searchParams.set("oddsFormat", "decimal");
+    url.searchParams.set("dateFormat", "iso");
+    const res = await fetchWithTimeout(url.toString(), {}, 12000);
+    const header = n => (res.headers && typeof res.headers.get === "function" ? res.headers.get(n) : null);
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw oddsError(res.status, body);
+    if (!Array.isArray(body)) throw new AppError("The Odds API devolvió una respuesta ilegible.", 502);
+    const remaining = parseInt(header("x-requests-remaining"), 10);
+    return { events: body, remaining: Number.isFinite(remaining) ? remaining : null };
+  });
+}
+
+// El partido de The Odds API que corresponde al partido de football-data: mismos equipos
+// (en cualquier orden) y hora de inicio parecida. Los nombres de ambas APIs no son idénticos.
+function findOddsEvent(events, fixture, t1, t2) {
+  const target = Date.parse(fixture.utcDate);
+  let best = null;
+  for (const ev of events) {
+    if (!ev || !ev.home_team || !ev.away_team) continue;
+    const ms = Date.parse(ev.commence_time);
+    if (Number.isFinite(target) && Number.isFinite(ms) && Math.abs(ms - target) > 12 * 3600e3) continue;
+    const a = teamSim(t1, ev.home_team);
+    const b = teamSim(t2, ev.away_team);
+    const c = teamSim(t1, ev.away_team);
+    const d = teamSim(t2, ev.home_team);
+    const score = Math.max(Math.min(a, b) >= 50 ? a + b : 0, Math.min(c, d) >= 50 ? c + d : 0);
+    if (score >= 120 && (!best || score > best.score)) best = { ev, score };
+  }
+  return best && best.ev;
+}
+
+// Cuotas 1 / X / 2 por casa. El "1" es el equipo t1 y el "2" el t2, se llamen como se llamen en la API.
+// Los dos nombres de equipo se asignan en conjunto (la combinación que más se parece), porque en un
+// derbi como "Inter Milan" / "AC Milan" el nombre de uno contiene al del otro.
+function oddsFromEvent(ev, t1, t2) {
+  const found = {};
+  for (const bm of ev.bookmakers || []) {
+    const mk = (bm.markets || []).find(x => x && x.key === "h2h");
+    if (!mk) continue;
+    let draw = null;
+    const sides = [];
+    for (const oc of mk.outcomes || []) {
+      const price = Number(oc && oc.price);
+      if (!Number.isFinite(price) || price <= 1) continue;
+      const nm = norm(oc.name);
+      if (nm === "draw" || nm === "empate") draw = price;
+      else sides.push({ name: oc.name, price });
+    }
+    if (draw === null || sides.length !== 2) continue;
+    const [a, b] = sides;
+    const straight = teamSim(t1, a.name) + teamSim(t2, b.name);
+    const swapped = teamSim(t1, b.name) + teamSim(t2, a.name);
+    if (straight === swapped) continue;
+    const [o1, o2] = straight > swapped ? [a, b] : [b, a];
+    if (teamSim(t1, o1.name) < 50 || teamSim(t2, o2.name) < 50) continue;
+    found[bm.title || bm.key] = { "1": o1.price, X: draw, "2": o2.price };
+  }
+  return topBooks(found);
+}
+
+// Nunca lanza error: si no hay cuotas, el análisis sigue sin ellas y se explica por qué.
+async function fdOdds(fixture, t1, t2) {
+  const out = { cuotas: {}, avisos: [], notas: [] };
+  if (!process.env.ODDS_API_KEY) {
+    out.avisos.push("Sin cuotas: falta la variable ODDS_API_KEY en Vercel (se saca gratis en the-odds-api.com).");
+    return out;
+  }
+  const code = fixture.competition && fixture.competition.code;
+  const comp = FD_COMPETITIONS.find(c => c.code === code);
+  if (!comp) {
+    out.avisos.push("Sin cuotas: The Odds API no cubre la competición de este partido.");
+    return out;
+  }
+  let board;
+  try {
+    board = await oddsBoard(comp.odds);
+  } catch (e) {
+    // Este aviso también viaja a la IA: nada de claves aunque una API repita la dirección con la clave.
+    out.avisos.push("Sin cuotas. " + redactSecrets(e && e.message));
+    return out;
+  }
+  const ev = findOddsEvent(board.events, fixture, t1, t2);
+  if (!ev) {
+    out.avisos.push("The Odds API aún no publica cuotas para este partido (suelen aparecer pocos días antes).");
+    return out;
+  }
+  out.cuotas = oddsFromEvent(ev, t1, t2);
+  if (!Object.keys(out.cuotas).length)
+    out.avisos.push("The Odds API aún no tiene cuotas 1X2 completas para este partido.");
+  if (board.remaining !== null && board.remaining <= 50)
+    out.notas.push("Te quedan " + board.remaining + " créditos de The Odds API este mes (500 gratis; se renuevan el día 1).");
+  return out;
+}
+
+/* ── Todo junto (misma forma de respuesta que loadFootball) ──────────── */
+
+async function loadFootballFD(cfg, { team1, team2, league }) {
+  const now = new Date();
+  const nowMs = now.getTime();
+
+  /* 1. Equipos */
+  const found = await fdResolveTeams(team1, team2, league);
+  let t1 = found.t1;
+  let t2 = found.t2;
+  if (t1.id === t2.id) throw new AppError("Elegiste el mismo equipo como local y visitante.", 400);
+  const avisos = [...found.notes];
+
+  /* 2. Partidos de cada equipo → últimos 5 terminados (dato imprescindible: si falla, se corta) */
+  const [h1, h2] = await Promise.all([fdTeamMatches(t1.id, now), fdTeamMatches(t2.id, now)]);
+  const rows1 = fdLastFive(h1.matches);
+  const rows2 = fdLastFive(h2.matches);
+  if (!rows1.length) throw new AppError("football-data.org no tiene partidos recientes de " + t1.name + ".", 422);
+  if (!rows2.length) throw new AppError("football-data.org no tiene partidos recientes de " + t2.name + ".", 422);
+  let s1 = summarizeFd(rows1, t1.id);
+  let s2 = summarizeFd(rows2, t2.id);
+
+  const short = [[t1, rows1, h1], [t2, rows2, h2]]
+    .filter(([, rows, h]) => rows.length < 5 && h.incomplete)
+    .map(([t]) => t.name);
+  if (short.length)
+    avisos.push(
+      "No se pudieron traer los 5 partidos de " + short.join(" y ") +
+      " (límite de consultas de football-data.org): el análisis usa los que sí llegaron."
+    );
+  const few = [[t1, rows1, h1], [t2, rows2, h2]]
+    .filter(([, rows, h]) => rows.length < 5 && !h.incomplete)
+    .map(([t, rows]) => t.name + " (" + rows.length + ")");
+  if (few.length)
+    avisos.push("Hay menos de 5 partidos terminados de " + few.join(" y ") + " en los datos gratuitos: la muestra es muy pequeña.");
+
+  const viejos = [[t1, rows1], [t2, rows2]]
+    .map(([t, r]) => ({ name: t.name, days: (nowMs - Date.parse(r[0].utcDate)) / 86400000 }))
+    .filter(x => Number.isFinite(x.days) && x.days > 45)
+    .map(x => x.name + " (hace " + Math.round(x.days) + " días)");
+  if (viejos.length)
+    avisos.push(
+      "Los partidos más recientes de " + viejos.join(" y ") + " son antiguos: probablemente la liga está fuera de temporada " +
+      "o terminó. Toma el análisis con mucha cautela."
+    );
+
+  /* 3. Próximo partido y cuotas (opcionales: si faltan, se avisa) */
+  const fixture = fdUpcoming([...h1.matches, ...h2.matches], t1.id, t2.id, nowMs);
+  let cuotas = {};
+  const notas = [];
+  if (!fixture) {
+    avisos.push(
+      "No hay un partido próximo programado entre ambos en football-data.org (solo cubre " + FD_COVERAGE +
+      "): el análisis usa solo la forma reciente y no incluye cuotas."
+    );
+  } else {
+    // Las cuotas 1 / X / 2 pertenecen al local y visitante OFICIALES del partido.
+    if (fixture.homeTeam.id === t2.id) {
+      [t1, t2] = [t2, t1];
+      [s1, s2] = [s2, s1];
+      avisos.push(
+        "football-data.org lista a " + t1.name + " como local y a " + t2.name +
+        " como visitante en este partido; se ordenaron así para que las cuotas 1 / X / 2 coincidan."
+      );
+    }
+    const od = await fdOdds(fixture, t1, t2);
+    cuotas = od.cuotas;
+    avisos.push(...od.avisos);
+    notas.push(...od.notas);
+  }
+
+  const comp = fixture && fixture.competition;
+  return {
+    t1, t2, s1, s2, avisos, notas, prediccion: null, cuotas, planLimited: false,
+    cols: ["1", "X", "2"],
+    mercadoCuotas: "Resultado 1X2",
+    when: fixture ? localDateTime(fixture.utcDate) : { fecha: null, hora: null },
+    estadio: (fixture && fixture.venue) || null,
+    competicion: (comp && comp.name) || null,
+    liga: comp ? { nombre: comp.name, logo: comp.emblem || null } : null
+  };
+}
+
 /* ══ BALONCESTO, HOCKEY Y BÉISBOL (API-Basketball / Hockey / Baseball) ══
    Estas APIs no tienen "last=5": se pide la temporada de cada equipo y los
    últimos 5 partidos terminados se calculan aquí. Como el formato de la
@@ -858,7 +1437,7 @@ function systemPrompt(cfg) {
     return (
       "Eres un tipster profesional de fútbol con 15 años de experiencia. " +
       "Analizas SOLO con los datos que recibes: forma de los últimos 5 partidos de cada equipo, goles, " +
-      "la predicción de API-Football y las cuotas reales. No inventes lesiones, noticias, estadísticas ni cuotas " +
+      "las cuotas reales y, si viene en los datos, la predicción de la API. No inventes lesiones, noticias, estadísticas ni cuotas " +
       "que no estén en los datos; si falta algo, dilo en 'alertas' y baja la confianza. " +
       "El fútbol tiene mucha varianza: la confianza rara vez supera 75. " +
       "Si 'avisos_de_datos' advierte que los partidos son antiguos o que el plan de la API no incluye la temporada actual, repítelo en 'alertas' y baja mucho la confianza. " +
@@ -911,7 +1490,39 @@ function schemaFor(cfg, cols) {
   };
 }
 
-async function claudeAnalysis(cfg, payload, { cols, mercadoCuotas, hasOdds }, t0) {
+// Mensaje con los datos reales y el esquema que la IA debe completar (igual para Claude y Gemini).
+function buildUserMsg(cfg, payload, { cols, mercadoCuotas, hasOdds }) {
+  const oddsLine = cfg.key === "futbol"
+    ? "solo tenemos cuotas 1X2"
+    : hasOdds ? "solo tenemos cuotas del mercado '" + mercadoCuotas + "'" : "no hay cuotas para este partido";
+
+  return (
+    "Analiza este partido con los datos reales y devuelve el JSON.\n\n" +
+    "DATOS REALES:\n" + JSON.stringify(payload, null, 2) + "\n\n" +
+    "Esquema a completar (" + oddsLine + "; en picks_alt pon 'cuota' solo si viene en los datos, si no null):\n" +
+    JSON.stringify(schemaFor(cfg, cols), null, 2)
+  );
+}
+
+// Saca el objeto JSON del texto de la IA. Si el modelo se quedó sin espacio (pensando + escribiendo),
+// el JSON llega cortado o ni llega: en ese caso se dice con un mensaje propio.
+function parseAnalysis(raw, cut, who) {
+  const cutMsg =
+    "La respuesta de " + who + " se cortó por longitud antes de terminar el análisis. " +
+    "Intenta de nuevo; si se repite, avisa para ampliar el límite de longitud.";
+  const s = raw.indexOf("{");
+  const e = raw.lastIndexOf("}");
+  if (s === -1 || e <= s)
+    throw new AppError(cut ? cutMsg : who + " no devolvió el análisis en el formato esperado. Intenta de nuevo.", 502);
+  try {
+    return JSON.parse(raw.slice(s, e + 1));
+  } catch {
+    throw new AppError(cut ? cutMsg : who + " devolvió un análisis incompleto. Intenta de nuevo.", 502);
+  }
+}
+
+// Devuelve { analisis, ia } (ia = modelo que respondió).
+async function claudeAnalysis(cfg, userMsg, t0) {
   const key = process.env.ANTHROPIC_API_KEY;
   if (!key) throw new AppError("Falta la variable ANTHROPIC_API_KEY en Vercel.", 500);
   const model = process.env.ANTHROPIC_MODEL || DEFAULT_MODEL;
@@ -920,16 +1531,6 @@ async function claudeAnalysis(cfg, payload, { cols, mercadoCuotas, hasOdds }, t0
   const left = () => TOTAL_BUDGET_MS - (Date.now() - t0);
   if (left() < 8000)
     throw new AppError("Las consultas de datos tardaron demasiado y no quedó tiempo para el análisis. Intenta de nuevo.", 504);
-
-  const oddsLine = cfg.key === "futbol"
-    ? "solo tenemos cuotas 1X2"
-    : hasOdds ? "solo tenemos cuotas del mercado '" + mercadoCuotas + "'" : "no hay cuotas para este partido";
-
-  const userMsg =
-    "Analiza este partido con los datos reales y devuelve el JSON.\n\n" +
-    "DATOS REALES:\n" + JSON.stringify(payload, null, 2) + "\n\n" +
-    "Esquema a completar (" + oddsLine + "; en picks_alt pon 'cuota' solo si viene en los datos, si no null):\n" +
-    JSON.stringify(schemaFor(cfg, cols), null, 2);
 
   const request = {
     method: "POST",
@@ -960,26 +1561,147 @@ async function claudeAnalysis(cfg, payload, { cols, mercadoCuotas, hasOdds }, t0
   }
 
   const data = await res.json();
-  // Si el modelo se quedó sin espacio (pensando + escribiendo), el JSON llega cortado o ni llega.
-  const cut = data.stop_reason === "max_tokens";
-  const cutMsg =
-    "La respuesta de Claude se cortó por longitud antes de terminar el análisis. " +
-    "Intenta de nuevo; si se repite, avisa para ampliar el límite de longitud.";
   // La respuesta puede empezar con bloques de pensamiento: solo se lee el texto.
   const raw = (data.content || [])
     .filter(b => b.type === "text")
     .map(b => b.text)
     .join("")
     .trim();
-  const s = raw.indexOf("{");
-  const e = raw.lastIndexOf("}");
-  if (s === -1 || e <= s)
-    throw new AppError(cut ? cutMsg : "Claude no devolvió el análisis en el formato esperado. Intenta de nuevo.", 502);
-  try {
-    return JSON.parse(raw.slice(s, e + 1));
-  } catch {
-    throw new AppError(cut ? cutMsg : "Claude devolvió un análisis incompleto. Intenta de nuevo.", 502);
+  return { analisis: parseAnalysis(raw, data.stop_reason === "max_tokens", "Claude"), ia: model };
+}
+
+/* ── Gemini (plan gratis de Google AI Studio) ───────────────────────── */
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function geminiModels() {
+  const list = String(process.env.GEMINI_MODEL || "")
+    .split(",")
+    .map(s => s.trim().replace(/^models\//, ""))
+    .filter(m => /^[\w.-]+$/.test(m));
+  return list.length ? list : GEMINI_DEFAULT_MODELS;
+}
+
+// 401 / 403, o un 400 por clave inválida: probar otro modelo no ayuda.
+const geminiAuthFailure = (status, message) =>
+  status === 401 || status === 403 || (status === 400 && /api key/i.test(message));
+
+function geminiHttpError(model, status, message) {
+  let hint = "";
+  if (geminiAuthFailure(status, message))
+    hint = "La GEMINI_API_KEY de Vercel no es válida o no tiene permiso. Crea otra en aistudio.google.com/apikey.";
+  else if (status === 404)
+    hint = 'El modelo "' + model + '" no está disponible. Cambia la variable GEMINI_MODEL en Vercel.';
+  else if (status === 429)
+    hint = "Llegaste al límite gratuito de Gemini (por minuto o por día). Espera un minuto y reintenta; " +
+           "el límite diario se renueva a medianoche (hora de California).";
+  else if (status >= 500)
+    hint = "Gemini está saturado o con fallas. Reintenta en unos minutos.";
+  return new AppError(
+    "Gemini " + status + " (" + model + ")" + (message ? ": " + message : "") + (hint ? " → " + hint : ""),
+    502
+  );
+}
+
+// Una consulta a Gemini. La clave va en la cabecera, nunca en la dirección.
+async function geminiOnce(model, key, system, userMsg, thinking, ms) {
+  const generationConfig = { maxOutputTokens: MAX_OUTPUT_TOKENS, responseMimeType: "application/json" };
+  if (thinking) generationConfig.thinkingConfig = { thinkingLevel: "low" };
+  const res = await fetchWithTimeout(
+    GEMINI_URL + model + ":generateContent",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: "user", parts: [{ text: userMsg }] }],
+        generationConfig
+      })
+    },
+    ms
+  );
+  if (res.ok) return { ok: true, data: await res.json().catch(() => null) };
+  const body = await res.json().catch(() => null);
+  const e = body && body.error;
+  return { ok: false, status: res.status, message: String((e && e.message) || "").slice(0, 300) };
+}
+
+// Devuelve { analisis, ia } (ia = modelo que respondió).
+async function geminiAnalysis(cfg, userMsg, t0) {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) throw new AppError("Falta la variable GEMINI_API_KEY en Vercel.", 500);
+
+  const left = () => TOTAL_BUDGET_MS - (Date.now() - t0);
+  if (left() < 8000)
+    throw new AppError("Las consultas de datos tardaron demasiado y no quedó tiempo para el análisis. Intenta de nuevo.", 504);
+
+  const system = systemPrompt(cfg);
+  const models = geminiModels();
+  const ms = () => Math.max(8000, Math.min(40000, left()));
+  let lastErr = null;
+
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    if (i > 0 && left() < 10000) break;
+
+    let thinking = true;
+    let r = await geminiOnce(model, key, system, userMsg, thinking, ms());
+    // Algunos modelos no aceptan el nivel de razonamiento: se repite sin ese campo.
+    if (!r.ok && r.status === 400 && /think/i.test(r.message) && !/api key/i.test(r.message)) {
+      thinking = false;
+      r = await geminiOnce(model, key, system, userMsg, thinking, ms());
+    }
+    // Falla pasajera de Google: un reintento.
+    if (!r.ok && r.status >= 500 && left() > 20000) {
+      await sleep(1500);
+      r = await geminiOnce(model, key, system, userMsg, thinking, ms());
+    }
+
+    if (!r.ok) {
+      lastErr = geminiHttpError(model, r.status, r.message);
+      if (geminiAuthFailure(r.status, r.message)) break;
+      continue; // 429 (cuota), 404, 5xx u otro 400: se prueba el siguiente modelo
+    }
+
+    const cand = r.data && Array.isArray(r.data.candidates) ? r.data.candidates[0] : null;
+    const parts = cand && cand.content && Array.isArray(cand.content.parts) ? cand.content.parts : [];
+    // Solo el texto de la respuesta (las partes marcadas como "thought" son razonamiento).
+    const raw = parts
+      .filter(p => p && !p.thought && typeof p.text === "string")
+      .map(p => p.text)
+      .join("")
+      .trim();
+    const reason = cand && cand.finishReason;
+    const blocked =
+      (r.data && r.data.promptFeedback && r.data.promptFeedback.blockReason) ||
+      (!raw && reason && reason !== "STOP" && reason !== "MAX_TOKENS" ? reason : null);
+    if (!raw && blocked) {
+      lastErr = new AppError("Gemini no quiso responder (motivo: " + blocked + "). Cambia el contexto o intenta de nuevo.", 502);
+      continue;
+    }
+    try {
+      return { analisis: parseAnalysis(raw, reason === "MAX_TOKENS", "Gemini"), ia: model };
+    } catch (e) {
+      lastErr = e; // formato roto o cortado: el siguiente modelo puede hacerlo bien
+    }
   }
+  throw lastErr || new AppError("Gemini no respondió. Intenta de nuevo.", 502);
+}
+
+// IA que escribe el análisis: Gemini (gratis) si hay GEMINI_API_KEY; si no, Claude con ANTHROPIC_API_KEY.
+// AI_PROVIDER=gemini o AI_PROVIDER=claude fuerza una de las dos cuando están las dos claves.
+function aiProvider() {
+  const pref = norm(process.env.AI_PROVIDER);
+  const gem = !!process.env.GEMINI_API_KEY;
+  const cla = !!process.env.ANTHROPIC_API_KEY;
+  if (pref === "claude" || pref === "anthropic") return cla ? "claude" : null;
+  if (pref === "gemini" || pref === "google") return gem ? "gemini" : null;
+  return gem ? "gemini" : cla ? "claude" : null;
+}
+
+async function aiAnalysis(provider, cfg, payload, info, t0) {
+  const userMsg = buildUserMsg(cfg, payload, info);
+  return provider === "gemini" ? geminiAnalysis(cfg, userMsg, t0) : claudeAnalysis(cfg, userMsg, t0);
 }
 
 /* ══ HANDLER ═══════════════════════════════════════════════════════════ */
@@ -1008,15 +1730,26 @@ export default async function handler(req, res) {
     if (norm(team1) === norm(team2))
       throw new AppError("Elegiste el mismo equipo como local y visitante.", 400);
 
-    // Se validan las claves ANTES de gastar consultas de la API de datos.
-    if (!apiKeyFor(cfg))
-      throw new AppError("Falta la variable FOOTBALL_API_KEY en Vercel (Settings → Environment Variables).", 500);
-    if (!process.env.ANTHROPIC_API_KEY)
-      throw new AppError("Falta la variable ANTHROPIC_API_KEY en Vercel (Settings → Environment Variables).", 500);
+    // Se validan las claves ANTES de gastar consultas de las APIs de datos.
+    // Fútbol: con FOOTBALL_DATA_TOKEN se usan los datos gratis de football-data.org.
+    const freeFootball = cfg.key === "futbol" && !!process.env.FOOTBALL_DATA_TOKEN;
+    if (!freeFootball && !apiKeyFor(cfg))
+      throw new AppError(
+        cfg.key === "futbol"
+          ? "Falta la variable FOOTBALL_DATA_TOKEN en Vercel (gratis en football-data.org), o FOOTBALL_API_KEY si usas API-Football (Settings → Environment Variables)."
+          : "Falta la variable FOOTBALL_API_KEY en Vercel (Settings → Environment Variables).",
+        500
+      );
+    const provider = aiProvider();
+    if (!provider)
+      throw new AppError(
+        "Falta la variable GEMINI_API_KEY en Vercel (gratis en aistudio.google.com/apikey) o, si prefieres Claude, ANTHROPIC_API_KEY (Settings → Environment Variables).",
+        500
+      );
 
     /* 1-3. Datos reales: equipos, últimos 5, próximo partido, cuotas */
     const data = cfg.key === "futbol"
-      ? await loadFootball(cfg, { team1, team2, league })
+      ? await (freeFootball ? loadFootballFD : loadFootball)(cfg, { team1, team2, league })
       : await loadOther(cfg, { team1, team2, league });
     const { t1, t2, s1, s2, avisos, prediccion, cuotas } = data;
     const hasOdds = Object.keys(cuotas).length > 0;
@@ -1035,7 +1768,7 @@ export default async function handler(req, res) {
       visitante: compactTeam(cfg, t2.name, s2)
     };
     if (cfg.key === "futbol") {
-      payload.prediccion_api_football = prediccion;
+      if (!freeFootball) payload.prediccion_api_football = prediccion;
       payload.cuotas_1X2_por_casa = hasOdds ? cuotas : null;
     } else {
       payload.mercado_de_las_cuotas = hasOdds ? data.mercadoCuotas : null;
@@ -1043,9 +1776,10 @@ export default async function handler(req, res) {
     }
     payload.avisos_de_datos = avisos;
 
-    const analisis = await claudeAnalysis(
-      cfg, payload, { cols: data.cols, mercadoCuotas: data.mercadoCuotas, hasOdds }, t0
+    const ai = await aiAnalysis(
+      provider, cfg, payload, { cols: data.cols, mercadoCuotas: data.mercadoCuotas, hasOdds }, t0
     );
+    const analisis = ai.analisis;
 
     /* 5. Normalizar lo que devuelve Claude (no se confía en su formato) */
     const rawConf = parseFloat(String(analisis.confianza).replace(",", "."));
@@ -1056,7 +1790,7 @@ export default async function handler(req, res) {
     analisis.confianza = conf;
     analisis.nivel = conf >= 70 ? "strong" : conf >= 55 ? "medium" : "risky";
     analisis.pick = analisis.pick || "Sin pick claro";
-    analisis.alertas = [...avisos, ...(Array.isArray(analisis.alertas) ? analisis.alertas : []).map(String)];
+    analisis.alertas = [...avisos, ...(data.notas || []), ...(Array.isArray(analisis.alertas) ? analisis.alertas : []).map(String)];
     analisis.picks_alt = (Array.isArray(analisis.picks_alt) ? analisis.picks_alt : []).filter(p => p && p.mercado);
 
     // Solo se acepta una columna que exista en las cuotas mostradas (en 2 opciones no hay "X").
@@ -1080,12 +1814,13 @@ export default async function handler(req, res) {
       cuotas_cols: data.cols,
       cuotas_mercado: hasOdds ? data.mercadoCuotas : null,
       mejor,
-      analisis
+      analisis,
+      meta: { datos: freeFootball ? "football-data.org + The Odds API" : "API-Sports", ia: ai.ia }
     });
   } catch (err) {
-    console.error("[analyze]", err && err.message);
+    console.error("[analyze]", redactSecrets(err && err.message));
     const status = err instanceof AppError ? err.status : 500;
-    const msg = err instanceof AppError ? err.message : "Error interno: " + (err && err.message);
+    const msg = redactSecrets(err instanceof AppError ? err.message : "Error interno: " + (err && err.message));
     return res.status(status).json({ error: msg });
   }
 }
