@@ -63,15 +63,22 @@ const norm = s =>
     .replace(/\s+/g, " ")
     .trim();
 
-async function fetchWithTimeout(url, options, ms) {
+// "label" = nombre del servicio (football-data.org, Gemini…): así el mensaje de error dice CUÁL se pasó del tiempo.
+async function fetchWithTimeout(url, options, ms, label) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
   try {
     return await fetch(url, { ...options, signal: ctrl.signal });
   } catch (e) {
-    if (e && e.name === "AbortError")
-      throw new AppError("Un servicio externo tardó demasiado en responder. Intenta de nuevo.", 504);
-    throw new AppError("No se pudo conectar con un servicio externo: " + (e && e.message), 502);
+    if (e && e.name === "AbortError") {
+      const err = new AppError(
+        (label || "Un servicio externo") + " tardó demasiado en responder (más de " + Math.round(ms / 1000) + " s). Intenta de nuevo.",
+        504
+      );
+      err.timedOut = true; // permite repetir la consulta o probar otro modelo
+      throw err;
+    }
+    throw new AppError("No se pudo conectar con " + (label || "un servicio externo") + ": " + (e && e.message), 502);
   } finally {
     clearTimeout(timer);
   }
@@ -201,7 +208,7 @@ async function sportApi(cfg, endpoint, params = {}) {
   const url = new URL(cfg.base + endpoint);
   Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, String(v)));
 
-  const res = await fetchWithTimeout(url.toString(), { headers: { "x-apisports-key": key } }, 12000);
+  const res = await fetchWithTimeout(url.toString(), { headers: { "x-apisports-key": key } }, 12000, cfg.provider);
   if (!res.ok) throw new AppError(cfg.provider + " respondió HTTP " + res.status + ".", 502);
 
   const json = await res.json().catch(() => null);
@@ -575,12 +582,21 @@ function fdError(status, detail) {
   return err;
 }
 
-async function fdApi(path, params = {}) {
+// opts.ms = tiempo máximo de espera (12 s por defecto); opts.retry = false desactiva la repetición.
+async function fdApi(path, params = {}, opts = {}) {
   const token = process.env.FOOTBALL_DATA_TOKEN;
   if (!token) throw new AppError("Falta la variable FOOTBALL_DATA_TOKEN en Vercel.", 500);
   const url = new URL(FD_BASE + path);
   Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, String(v)));
-  const res = await fetchWithTimeout(url.toString(), { headers: { "X-Auth-Token": token } }, 12000);
+  const get = ms => fetchWithTimeout(url.toString(), { headers: { "X-Auth-Token": token } }, ms, "football-data.org");
+  let res;
+  try {
+    res = await get(opts.ms || 12000);
+  } catch (e) {
+    // El plan gratis a veces deja una consulta colgada y la siguiente responde enseguida: una sola repetición.
+    if (opts.retry === false || !(e && e.timedOut)) throw e;
+    res = await get(10000);
+  }
   const body = await res.json().catch(() => null);
   if (!res.ok) throw fdError(res.status, body && (body.message || body.error));
   if (!body || typeof body !== "object") throw new AppError("football-data.org devolvió una respuesta ilegible.", 502);
@@ -613,6 +629,17 @@ const NICKNAMES = {
   "benfica lisbon": "benfica", "benfica lisboa": "benfica", "rennes": "rennais",
   "psv eindhoven": "psv", "ajax amsterdam": "ajax", "feyenoord rotterdam": "feyenoord", "az alkmaar": "az"
 };
+
+// Ciudades y clubes que en español se escriben distinto de como los guarda la API (palabra por palabra, sin tildes):
+// "Colonia" → Köln, "Maguncia" → Mainz, "Friburgo" → Freiburg… Así también funcionan "Hamburgo SV", "Eintracht de Fráncfort", etc.
+const ES_WORDS = {
+  colonia: "koln", maguncia: "mainz", friburgo: "freiburg", augsburgo: "augsburg", hamburgo: "hamburger",
+  francfort: "frankfurt", wolfsburgo: "wolfsburg",
+  napoles: "napoli", turin: "torino", genova: "genoa", florencia: "fiorentina", bolonia: "bologna",
+  marsella: "marseille", niza: "nice", estrasburgo: "strasbourg",
+  oporto: "porto", brujas: "brugge", salzburgo: "salzburg", praga: "praha"
+};
+const spanishWords = s => norm(s).split(" ").map(w => ES_WORDS[w] || w).join(" ");
 
 // Comparación entre dos nombres de la API (cuotas ↔ partidos). 100 = mismo nombre; 80 = uno contiene al otro como palabras completas; 60 = cada palabra de uno
 // es el comienzo de una del otro ("juve" → "juventus"); 50 = comparten una palabra larga; 0 = nada.
@@ -651,7 +678,7 @@ function querySim(official, query) {
 // El equipo que mejor coincide con lo que escribió el usuario (mínimo 60), o null.
 function pickFdTeam(pool, name) {
   const key = norm(name);
-  const target = NICKNAMES[key] || ALIAS[key] || name;
+  const target = NICKNAMES[key] || ALIAS[key] || spanishWords(name);
   const scored = pool
     .map(t => ({ t, s: Math.max(0, ...variantsOf(t).map(n => querySim(n, target))) }))
     .filter(x => x.s >= 60);
@@ -688,11 +715,13 @@ const fdAllTeams = () =>
     const out = [];
     for (let offset = 0; offset < 1000; offset += 500) {
       let j;
+      // Es la consulta más pesada (todos los equipos de todas las ligas): más tiempo de espera y sin repetirla.
+      const heavy = { ms: 20000, retry: false };
       try {
-        j = await fdApi("/teams", { limit: 500, offset });
+        j = await fdApi("/teams", { limit: 500, offset }, heavy);
       } catch (e) {
         // Si la API no aceptara limit/offset, se pide la lista sin parámetros (una sola página).
-        if (offset === 0 && e && e.fdStatus === 400) j = await fdApi("/teams");
+        if (offset === 0 && e && e.fdStatus === 400) j = await fdApi("/teams", {}, heavy);
         else throw e;
       }
       const list = Array.isArray(j.teams) ? j.teams : [];
@@ -709,33 +738,40 @@ async function fdResolveTeams(team1, team2, league) {
   let r1 = null;
   let r2 = null;
   let leagueListWorked = false;
+  let leaguePool = null;
   if (comp) {
     try {
-      const pool = await fdCompetitionTeams(comp.code);
+      leaguePool = await fdCompetitionTeams(comp.code);
       leagueListWorked = true;
-      r1 = pickFdTeam(pool, team1);
-      r2 = pickFdTeam(pool, team2);
+      r1 = pickFdTeam(leaguePool, team1);
+      r2 = pickFdTeam(leaguePool, team2);
     } catch (e) {
       if (!isSoftFd(e)) throw e;
     }
   }
   const notFound = () => {
     const missing = [!r1 && team1, !r2 && team2].filter(Boolean).map(n => '"' + n + '"');
-    return new AppError(
-      "No encontré " + missing.join(" ni ") + " en los datos gratuitos de football-data.org. Solo cubre: " +
-      FD_COVERAGE + " (no incluye Liga MX, MLS ni otras ligas). Revisa el nombre o escribe también la liga.",
-      404
-    );
+    // Con la liga escrita se muestran sus equipos: así se ve exactamente cómo escribir el nombre.
+    const tail = leaguePool && leaguePool.length
+      ? " Equipos de " + comp.nombre + " (escribe el nombre como aparece aquí): " + leaguePool.map(t => t.name).join(", ") + "."
+      : " Solo cubre: " + FD_COVERAGE + " (no incluye Liga MX, MLS ni otras ligas). Revisa el nombre o escribe también la liga.";
+    return new AppError("No encontré " + missing.join(" ni ") + " en los datos gratuitos de football-data.org." + tail, 404);
   };
   if (!r1 || !r2) {
     let all;
     try {
       all = await fdAllTeams();
     } catch (e) {
+      const slow = !!(e && e.timedOut);
+      // La búsqueda en todas las ligas no está disponible (o se pasó del tiempo): si la liga escrita sí
+      // respondió, el equipo simplemente no está ahí.
+      if (leagueListWorked && (slow || isSoftFd(e))) throw notFound();
+      if (slow && !comp)
+        throw new AppError(
+          e.message + " Para evitar esta búsqueda tan pesada, escribe también la liga (por ejemplo «Bundesliga»).",
+          504
+        );
       if (!isSoftFd(e)) throw e;
-      // La búsqueda en todas las ligas no está disponible: si la liga escrita sí respondió, el equipo
-      // simplemente no está ahí; si no, se explica cómo evitar esa búsqueda.
-      if (leagueListWorked) throw notFound();
       throw new AppError(
         e.message + " Si tu token es correcto, escribe también la liga (por ejemplo «Premier League»): así los equipos se buscan por competición.",
         e.status || 502
@@ -883,7 +919,7 @@ function oddsBoard(sportKey) {
     url.searchParams.set("markets", "h2h");
     url.searchParams.set("oddsFormat", "decimal");
     url.searchParams.set("dateFormat", "iso");
-    const res = await fetchWithTimeout(url.toString(), {}, 12000);
+    const res = await fetchWithTimeout(url.toString(), {}, 12000, "The Odds API");
     const header = n => (res.headers && typeof res.headers.get === "function" ? res.headers.get(n) : null);
     const body = await res.json().catch(() => null);
     if (!res.ok) throw oddsError(res.status, body);
@@ -992,8 +1028,16 @@ async function loadFootballFD(cfg, { team1, team2, league }) {
   const [h1, h2] = await Promise.all([fdTeamMatches(t1.id, now), fdTeamMatches(t2.id, now)]);
   const rows1 = fdLastFive(h1.matches);
   const rows2 = fdLastFive(h2.matches);
-  if (!rows1.length) throw new AppError("football-data.org no tiene partidos recientes de " + t1.name + ".", 422);
-  if (!rows2.length) throw new AppError("football-data.org no tiene partidos recientes de " + t2.name + ".", 422);
+  // Si la consulta falló (tiempo agotado o límite de consultas), no es que el equipo "no tenga partidos".
+  const noRows = (t, h) => h.incomplete
+    ? new AppError(
+        "football-data.org no pudo traer los partidos de " + t.name +
+        " ahora mismo (se pasó del tiempo o llegó al límite de consultas). Espera un minuto y vuelve a intentar.",
+        504
+      )
+    : new AppError("football-data.org no tiene partidos recientes de " + t.name + ".", 422);
+  if (!rows1.length) throw noRows(t1, h1);
+  if (!rows2.length) throw noRows(t2, h2);
   let s1 = summarizeFd(rows1, t1.id);
   let s2 = summarizeFd(rows2, t2.id);
 
@@ -1549,7 +1593,7 @@ async function claudeAnalysis(cfg, userMsg, t0) {
 
   let res;
   for (let attempt = 0; attempt < 2; attempt++) {
-    res = await fetchWithTimeout(ANTHROPIC_URL, request, Math.max(8000, Math.min(40000, left())));
+    res = await fetchWithTimeout(ANTHROPIC_URL, request, Math.max(8000, Math.min(40000, left())), "Claude");
     if (res.ok || ![429, 500, 502, 503, 529].includes(res.status)) break;
     if (left() < 20000) break; // no queda tiempo para reintentar
     await new Promise(r => setTimeout(r, 1500));
@@ -1607,19 +1651,27 @@ function geminiHttpError(model, status, message) {
 async function geminiOnce(model, key, system, userMsg, thinking, ms) {
   const generationConfig = { maxOutputTokens: MAX_OUTPUT_TOKENS, responseMimeType: "application/json" };
   if (thinking) generationConfig.thinkingConfig = { thinkingLevel: "low" };
-  const res = await fetchWithTimeout(
-    GEMINI_URL + model + ":generateContent",
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: "user", parts: [{ text: userMsg }] }],
-        generationConfig
-      })
-    },
-    ms
-  );
+  let res;
+  try {
+    res = await fetchWithTimeout(
+      GEMINI_URL + model + ":generateContent",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: system }] },
+          contents: [{ role: "user", parts: [{ text: userMsg }] }],
+          generationConfig
+        })
+      },
+      ms,
+      "Gemini (" + model + ")"
+    );
+  } catch (e) {
+    // Si se pasa del tiempo no se corta todo: se avisa para que se pruebe el siguiente modelo.
+    if (e && e.timedOut) return { ok: false, timedOut: true, status: 504, message: e.message };
+    throw e;
+  }
   if (res.ok) return { ok: true, data: await res.json().catch(() => null) };
   const body = await res.json().catch(() => null);
   const e = body && body.error;
@@ -1637,7 +1689,12 @@ async function geminiAnalysis(cfg, userMsg, t0) {
 
   const system = systemPrompt(cfg);
   const models = geminiModels();
-  const ms = () => Math.max(8000, Math.min(40000, left()));
+  // Con otro modelo de respaldo por probar, el primero no se gasta todo el tiempo (25 s como máximo):
+  // si Gemini se cuelga, aún queda margen para que el siguiente modelo conteste.
+  const ms = i => {
+    const last = i === models.length - 1;
+    return Math.max(8000, Math.min(last ? 40000 : 25000, left() - (last ? 0 : 15000)));
+  };
   let lastErr = null;
 
   for (let i = 0; i < models.length; i++) {
@@ -1645,22 +1702,22 @@ async function geminiAnalysis(cfg, userMsg, t0) {
     if (i > 0 && left() < 10000) break;
 
     let thinking = true;
-    let r = await geminiOnce(model, key, system, userMsg, thinking, ms());
+    let r = await geminiOnce(model, key, system, userMsg, thinking, ms(i));
     // Algunos modelos no aceptan el nivel de razonamiento: se repite sin ese campo.
     if (!r.ok && r.status === 400 && /think/i.test(r.message) && !/api key/i.test(r.message)) {
       thinking = false;
-      r = await geminiOnce(model, key, system, userMsg, thinking, ms());
+      r = await geminiOnce(model, key, system, userMsg, thinking, ms(i));
     }
-    // Falla pasajera de Google: un reintento.
-    if (!r.ok && r.status >= 500 && left() > 20000) {
+    // Falla pasajera de Google: un reintento (no si ya se pasó del tiempo: ahí se pasa al siguiente modelo).
+    if (!r.ok && !r.timedOut && r.status >= 500 && left() > 20000) {
       await sleep(1500);
-      r = await geminiOnce(model, key, system, userMsg, thinking, ms());
+      r = await geminiOnce(model, key, system, userMsg, thinking, ms(i));
     }
 
     if (!r.ok) {
-      lastErr = geminiHttpError(model, r.status, r.message);
+      lastErr = r.timedOut ? new AppError(r.message, 504) : geminiHttpError(model, r.status, r.message);
       if (geminiAuthFailure(r.status, r.message)) break;
-      continue; // 429 (cuota), 404, 5xx u otro 400: se prueba el siguiente modelo
+      continue; // se pasó del tiempo, 429 (cuota), 404, 5xx u otro 400: se prueba el siguiente modelo
     }
 
     const cand = r.data && Array.isArray(r.data.candidates) ? r.data.candidates[0] : null;
