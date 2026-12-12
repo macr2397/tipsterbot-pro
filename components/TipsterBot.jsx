@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 
 /* Deportes: los que tienen datos reales (ok) y los que llegarán después. */
 const SPORTS = [
@@ -175,13 +175,81 @@ function Last5({ t }) {
   );
 }
 
+/* ══ HISTORIAL ═══════════════════════════════════════════════
+   Cada análisis exitoso se guarda en este dispositivo (en el navegador, con localStorage).
+   No viaja a ningún servidor: el teléfono y la computadora tienen cada uno su propio historial. */
+const HISTORY_KEY = "tipsterbot:historial:v1";
+const HISTORY_MAX = 100; // al pasar de esto, los más viejos se van borrando solos
+
+/* Lee la lista guardada. Si no hay permiso para leer o los datos están dañados, devuelve una lista vacía. */
+const loadHistory = () => {
+  try {
+    const list = JSON.parse(window.localStorage.getItem(HISTORY_KEY) || "[]");
+    return Array.isArray(list)
+      ? list.filter(it => it && typeof it.id === "string" && Number.isFinite(it.ts) && it.result && typeof it.result === "object")
+      : [];
+  } catch (err) {
+    return [];
+  }
+};
+
+/* Guarda la lista completa. Devuelve false si el navegador no deja (sin espacio, modo privado, etc.). */
+const saveList = list => {
+  try {
+    window.localStorage.setItem(HISTORY_KEY, JSON.stringify(list));
+    return true;
+  } catch (err) {
+    return false;
+  }
+};
+
+/* Pone el análisis nuevo al principio y devuelve la lista resultante (con el tope de HISTORY_MAX). */
+const addToHistory = (list, entry) => {
+  let next = [entry, ...list].slice(0, HISTORY_MAX);
+  if (!saveList(next) && saveList([])) {
+    // El navegador sí guarda, pero ya no cabe: se descartan los más viejos hasta que quepa.
+    while (next.length > 0 && !saveList(next)) next = next.slice(0, -1);
+    if (next.length === 0) next = [entry]; // ni uno solo cabe: se queda solo mientras la pantalla esté abierta
+  }
+  // (si el navegador no deja guardar nada, la lista vive solo mientras la pantalla esté abierta)
+  return next;
+};
+
+const removeFromHistory = (list, id) => {
+  const next = list.filter(it => it.id !== id);
+  saveList(next);
+  return next;
+};
+
+/* Fecha y hora de un análisis, en el idioma y la zona horaria del dispositivo. */
+const fmtWhen = ts => {
+  try {
+    const d = new Date(ts);
+    const sameYear = d.getFullYear() === new Date().getFullYear();
+    return d.toLocaleString("es", {
+      weekday: "short", day: "numeric", month: "short", ...(sameYear ? {} : { year: "numeric" }),
+      hour: "2-digit", minute: "2-digit"
+    });
+  } catch (err) {
+    return "";
+  }
+};
+
+/* Clase de color según el nivel de confianza que devolvió el servidor. */
+const lvlOf = rec => {
+  const n = rec?.nivel || "strong";
+  return n === "strong" ? "lvl-strong" : n === "medium" ? "lvl-medium" : "lvl-risky";
+};
+
 /* ══ COMPONENTE PRINCIPAL ════════════════════════════════════ */
+const DEPORTE_INICIAL = "Futbol"; // el deporte con el que arranca la pantalla de inicio
+
 export default function TipsterBot() {
-  const [sport,   setSport]   = useState("Futbol");
+  const [sport,   setSport]   = useState(DEPORTE_INICIAL);
   const [league,  setLeague]  = useState("");
   const [team1,   setTeam1]   = useState("");
   const [team2,   setTeam2]   = useState("");
-  const [market,  setMarket]  = useState(MARKETS.Futbol[0].label);
+  const [market,  setMarket]  = useState(MARKETS[DEPORTE_INICIAL][0].label);
   const [player,  setPlayer]  = useState("");
   const [line,    setLine]    = useState("");
   const [ctx,     setCtx]     = useState("");
@@ -189,6 +257,25 @@ export default function TipsterBot() {
   const [result,  setResult]  = useState(null);
   const [error,   setError]   = useState("");
   const [step,    setStep]    = useState(""); // estado de carga
+
+  /* Historial */
+  const [view,       setView]       = useState("form"); // "form" = pantalla de inicio · "history" = historial
+  const [history,    setHistory]    = useState([]);
+  const [savedAt,    setSavedAt]    = useState(null);   // si se está viendo un análisis guardado: cuándo se hizo
+  const [confirmDel, setConfirmDel] = useState(null);   // id del análisis que se va a borrar, o "all"
+  const historyRef = useRef([]); // la lista más reciente (para no depender de valores viejos dentro de analyze)
+  const histScroll = useRef(0);  // por dónde iba la lista al abrir un análisis, para volver al mismo lugar
+
+  useEffect(() => {
+    const saved = loadHistory();
+    historyRef.current = saved;
+    setHistory(saved);
+  }, []);
+
+  const commitHistory = list => {
+    historyRef.current = list;
+    setHistory(list);
+  };
 
   const sportInfo = SPORTS.find(s => s.id === sport) || SPORTS[0];
   const mk = marketOf(sport, market);
@@ -208,6 +295,62 @@ export default function TipsterBot() {
     setPlayer("");
     setLine("");
     setError("");
+  };
+
+  /* «← Nuevo análisis»: vuelve a la pantalla de inicio igual que al abrir la app por primera vez
+     (deporte y mercado iniciales, todos los campos en blanco) y arriba del todo. */
+  const newAnalysis = () => {
+    setResult(null);
+    setSavedAt(null);
+    setView("form");
+    setConfirmDel(null);
+    setError("");
+    setSport(DEPORTE_INICIAL);
+    setMarket(MARKETS[DEPORTE_INICIAL][0].label);
+    setLeague("");
+    setTeam1("");
+    setTeam2("");
+    setPlayer("");
+    setLine("");
+    setCtx("");
+    if (typeof window !== "undefined") window.scrollTo(0, 0);
+  };
+
+  /* ── Historial: abrir, volver, borrar ── */
+  const openHistory = () => {
+    setError("");
+    setConfirmDel(null);
+    setView("history");
+    window.scrollTo(0, 0);
+  };
+  const closeHistory = () => {
+    setConfirmDel(null);
+    setView("form");
+    window.scrollTo(0, 0);
+  };
+  /* Abre un análisis guardado: el resultado se muestra tal como se vio ese día (el formulario no se toca). */
+  const openEntry = entry => {
+    histScroll.current = window.scrollY;
+    setConfirmDel(null);
+    setSavedAt(entry.ts);
+    setResult(entry.result);
+    window.scrollTo(0, 0);
+  };
+  const backToHistory = () => {
+    setResult(null);
+    setSavedAt(null);
+    setView("history");
+    const y = histScroll.current;
+    window.requestAnimationFrame(() => window.scrollTo(0, y));
+  };
+  const deleteEntry = id => {
+    commitHistory(removeFromHistory(historyRef.current, id));
+    setConfirmDel(null);
+  };
+  const clearHistory = () => {
+    saveList([]);
+    commitHistory([]);
+    setConfirmDel(null);
   };
 
   const analyze = async () => {
@@ -243,6 +386,16 @@ export default function TipsterBot() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Error del servidor");
       setResult(data);
+      setSavedAt(null);
+      // Se guarda en el historial. Si algo falla al guardar, el análisis se muestra igual.
+      try {
+        commitHistory(addToHistory(historyRef.current, {
+          id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+          ts: Date.now(),
+          sport, market, team1: team1.trim(), team2: team2.trim(),
+          result: data
+        }));
+      } catch (e2) { /* el historial es un extra: no debe estorbar al análisis */ }
     } catch (err) {
       setError("Error: " + err.message);
     }
@@ -279,7 +432,7 @@ export default function TipsterBot() {
       </header>
 
       {/* ── Formulario ── */}
-      {!result && !loading && (
+      {!result && !loading && view === "form" && (
         <div className="card anim-in">
           <div className="sec">{sportInfo.emoji} Partido a analizar</div>
 
@@ -376,6 +529,84 @@ export default function TipsterBot() {
           <button className="btn-primary" onClick={analyze}>
             ↗ Analizar partido ahora
           </button>
+
+          <button className="btn-ghost" onClick={openHistory}>
+            🕘 Historial de análisis{history.length > 0 ? " (" + history.length + ")" : ""}
+          </button>
+        </div>
+      )}
+
+      {/* ── Historial ── */}
+      {!result && !loading && view === "history" && (
+        <div className="anim-in">
+          <button className="btn-back" onClick={closeHistory}>← Volver al inicio</button>
+          <div className="sec">🕘 Historial de análisis</div>
+
+          {history.length === 0 ? (
+            <div className="card hist-empty">
+              <div className="hist-empty-title">Todavía no hay análisis guardados</div>
+              <div className="hist-empty-sub">
+                Cada partido que analices aparecerá aquí, con su pick y su confianza, para que puedas volver a verlo.
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="hist-note">
+                {history.length} {history.length === 1 ? "análisis guardado" : "análisis guardados"} en este dispositivo, el más reciente primero.
+                Se guardan hasta {HISTORY_MAX}; los más viejos se borran solos.
+              </div>
+
+              {history.map(it => {
+                const r = it.result || {};
+                const rec = r.analisis;
+                const m = r.mercado || {};
+                const home = r.local?.nombre || it.team1 || "Local";
+                const away = r.visitante?.nombre || it.team2 || "Visitante";
+                const mercado = (m.nombre || it.market || "") + (m.jugador ? " · " + m.jugador : "") +
+                  (m.linea !== null && m.linea !== undefined ? " · línea " + m.linea : "");
+                const emoji = (SPORTS.find(s => s.id === it.sport) || {}).emoji || "🏟️";
+                return (
+                  <div key={it.id} className={"card hist-item " + lvlOf(rec)}>
+                    <button className="hist-open" onClick={() => openEntry(it)}>
+                      <span className="hist-top">
+                        <span className="hist-teams">{emoji} {home} vs {away}</span>
+                        {rec?.confianza ? <span className="hist-conf">{rec.confianza}%</span> : null}
+                      </span>
+                      {mercado && <span className="hist-market">🎯 {mercado}</span>}
+                      {rec?.pick && <span className="hist-pick">{rec.pick}</span>}
+                    </button>
+                    <div className="hist-foot">
+                      <div className="hist-date">
+                        {r.partido?.fecha && <div>Partido: {r.partido.fecha}{r.partido.hora ? " " + r.partido.hora : ""}</div>}
+                        <div>Analizado: {fmtWhen(it.ts)}</div>
+                      </div>
+                      {confirmDel === it.id ? (
+                        <div className="hist-confirm">
+                          <span>¿Borrar?</span>
+                          <button className="yes" onClick={() => deleteEntry(it.id)}>Sí</button>
+                          <button onClick={() => setConfirmDel(null)}>No</button>
+                        </div>
+                      ) : (
+                        <button className="hist-del" aria-label="Borrar este análisis" title="Borrar este análisis"
+                          onClick={() => setConfirmDel(it.id)}>🗑</button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {confirmDel === "all" ? (
+                <div className="hist-confirm-all">
+                  <div>¿Borrar los {history.length} análisis guardados? No se puede deshacer.</div>
+                  <button className="btn-ghost hist-danger" onClick={clearHistory}>Sí, borrar todo el historial</button>
+                  <button className="btn-ghost" onClick={() => setConfirmDel(null)}>Cancelar</button>
+                </div>
+              ) : (
+                <button className="btn-ghost hist-clear" onClick={() => setConfirmDel("all")}>🗑 Borrar todo el historial</button>
+              )}
+              <button className="btn-ghost" onClick={closeHistory}>← Volver al inicio</button>
+            </>
+          )}
         </div>
       )}
 
@@ -391,6 +622,14 @@ export default function TipsterBot() {
       {/* ── Resultado ── */}
       {result && (
         <div className="result">
+
+          {/* Aviso cuando se está viendo un análisis guardado en el historial */}
+          {savedAt && (
+            <div className="saved-banner">
+              <button className="btn-back" onClick={backToHistory}>← Historial</button>
+              <span>🕘 Análisis guardado el {fmtWhen(savedAt)}. Los datos y las cuotas son de ese momento.</span>
+            </div>
+          )}
 
           {/* Cabecera partido */}
           <div className="card">
@@ -579,7 +818,12 @@ export default function TipsterBot() {
             ⚠ Las apuestas deportivas conllevan riesgo de pérdida económica. Este análisis es orientativo. Apuesta siempre de forma responsable.
           </div>
 
-          <button className="btn-ghost" onClick={() => { setResult(null); setError(""); }}>
+          {savedAt && (
+            <button className="btn-ghost" onClick={backToHistory}>
+              ← Volver al historial
+            </button>
+          )}
+          <button className="btn-ghost" onClick={newAnalysis}>
             ← Nuevo análisis
           </button>
         </div>
