@@ -2,14 +2,14 @@
 
 Bot de análisis de apuestas deportivas con **datos reales** e **IA**. Funciona como app nativa en **iPhone, Android y Windows** sin App Store ni Play Store.
 
-**Versión 100% gratis** (fútbol): equipos y últimos 5 partidos de **football-data.org**, cuotas de **The Odds API** y análisis de **Gemini**. No hace falta tarjeta de crédito.
+**Versión 100% gratis** (fútbol, NBA, NHL y MLB): equipos y últimos 5 partidos de **football-data.org** (fútbol), **BALLDONTLIE** (NBA), la API pública de la **NHL** (hockey) y la API pública de la **MLB** (béisbol), cuotas de **The Odds API** y análisis de **Gemini**. No hace falta tarjeta de crédito. Incluye **mercados dedicados** por deporte (1X2, totales, hándicap, córners, tarjetas, jugadores…): cada uno se analiza con sus propias estadísticas y cuotas.
 
 ---
 
 ## ✅ Lo que incluye
 
 - Últimos 5 partidos de cada equipo: ganó / empató / perdió, goles a favor y en contra, forma reciente
-- Cuotas 1 / X / 2 de varias casas de apuestas europeas (las que publica The Odds API)
+- Cuotas de varias casas de apuestas (las que publica The Odds API) del mercado que elijas: 1 / X / 2, más / menos, hándicap, doble oportunidad…
 - Análisis inteligente con **Gemini** (o con Claude, si prefieres y tienes saldo)
 - Pick recomendado con % de confianza y stake
 - Picks alternativos y análisis de las cuotas del mercado
@@ -18,16 +18,53 @@ Bot de análisis de apuestas deportivas con **datos reales** e **IA**. Funciona 
 ### Qué cubre la versión gratis
 
 - **Fútbol de estas 12 competiciones:** Premier League, Championship, La Liga, Bundesliga, Serie A, Ligue 1, Eredivisie, Primeira Liga, Brasileirão, Champions League, Eurocopa y Mundial.
-- **No incluye** Liga MX, MLS, Libertadores ni otras ligas. Tampoco baloncesto, hockey ni béisbol: para eso hace falta API-Sports (su plan gratis solo trae temporadas viejas). Si escribes un equipo que no está cubierto, el bot te lo dice con un mensaje claro.
+- **NBA (baloncesto):** últimos 5 partidos de cada equipo, días de descanso y cuotas del mercado que elijas (ganador, total de puntos, mitades, jugadores). Escribe el equipo en inglés o con su apodo (Lakers, Celtics, Knicks…); en «Liga» pon NBA o déjala vacía.
+- **NHL (hockey):** últimos 5 partidos de cada equipo (con el marcador oficial y si se decidió en prórroga o penales), días de descanso y cuotas del mercado que elijas. Los datos salen de la API pública de la NHL (no pide clave). Escribe el equipo en inglés o con su apodo (Bruins, Leafs, Habs, Rangers…); en «Liga» pon NHL o déjala vacía.
+- **MLB (béisbol):** últimos 5 partidos de cada equipo de los últimos 40 días (con las entradas extra), los **abridores probables** cuando la MLB ya los anunció, y cuotas del mercado que elijas. Los datos salen de la API pública de la MLB (no pide clave). Escribe el equipo en inglés o con su apodo (Yankees, Dodgers, Medias Rojas…); en «Liga» pon MLB o déjala vacía. **La MLB está en receso de noviembre a marzo:** en esos meses el bot responde que el equipo no tiene partidos terminados en los últimos 40 días (es normal; justo después de la Serie Mundial puede analizar con datos viejos, avisarlo y limitar la confianza a 25 %) y vuelve a funcionar cuando empieza la temporada.
+- **No incluye** Liga MX, MLS, Libertadores ni otras ligas de fútbol. Tampoco otras ligas de baloncesto (Euroliga, WNBA…), de hockey (KHL…) ni de béisbol (LMB, LIDOM, NPB, KBO, ligas menores…): para esas hace falta `FOOTBALL_API_KEY` (API-Sports, de pago). Si escribes un equipo que no está cubierto, el bot te lo dice con un mensaje claro.
+- **Receso o liga parada:** si el último partido terminado de un equipo tiene más de 21 días, el bot lo avisa y **limita la confianza a 25 %**, porque esa forma ya no sirve para predecir.
 - **Las cuotas solo aparecen cuando las casas ya publicaron el partido** (normalmente pocos días antes). Si todavía no hay cuotas, el bot analiza solo con la forma y te lo avisa.
-- No incluye lesiones ni alineaciones.
+- No incluye lesiones, alineaciones ni el portero titular del hockey.
+
+### Mercados por deporte
+
+En la pantalla eliges el **Mercado** y el bot lo analiza con las estadísticas de ESE mercado (no solo con el 1X2). Hoy hay:
+
+| Deporte | Mercados |
+|---------|----------|
+| Fútbol (10) | 1X2, total de goles, doble oportunidad, BTTS, total de córners, hándicap, total de tarjetas, total de goles del 1er tiempo, total de fueras de juego, total de remates a puerta |
+| Baloncesto (7) | Ganador del partido, total de puntos, ganador 1ra mitad, total de puntos 1ra mitad y, de jugador: puntos, rebotes y bloqueos |
+| Béisbol (7) | Ganador, total de carreras, handicap (run line) y, de jugador: hits, home runs, bases totales y ponches del pitcher abridor |
+| Hockey (7) | Ganador (incluye prórroga y penales), handicap (puck line), total de goles, doble oportunidad (60 min) y, de jugador: remates a puerta, goles y puntos |
+
+Qué datos gratis hay hoy para cada uno:
+
+| Mercado | Estadísticas | Cuotas |
+|---------|--------------|--------|
+| Fútbol: 1X2, goles, doble oportunidad, BTTS, hándicap | Sí (resultados de los últimos 5 partidos) | Sí, cuando las casas ya publicaron el partido |
+| Fútbol: goles del 1er tiempo | Sí (marcador del descanso) | Si la casa lo publica |
+| Fútbol: córners y tarjetas | No (las APIs gratis no los traen) | Si la casa lo publica |
+| Fútbol: fueras de juego y remates a puerta | No | The Odds API no ofrece estos mercados |
+| NBA: ganador y total de puntos | Sí | Sí |
+| NBA: mitades (ganador y total) | Sí, con los puntos por cuarto de BALLDONTLIE; si faltan, el bot lo avisa y baja la confianza | Si la casa lo publica (casas de EE. UU.) |
+| NBA: jugador (puntos, rebotes, bloqueos) | No | Si la casa lo publica (casas de EE. UU.) |
+| NHL: ganador (con prórroga y penales), hándicap (puck line), total de goles, doble oportunidad (60 min) | Sí (el total de goles no cuenta el gol del penal; la doble oportunidad usa el resultado a los 60 minutos) | Sí, cuando las casas ya publicaron el partido |
+| NHL: jugador (remates a puerta, goles, puntos) | No | Si la casa lo publica (casas de EE. UU.) |
+| MLB: ganador, total de carreras, hándicap (run line) | Sí (incluye las entradas extra) | Sí, cuando las casas ya publicaron el partido |
+| MLB: jugador (hits, home runs, bases totales, ponches del abridor) | No (solo se muestran los abridores probables) | Si la casa lo publica (casas de EE. UU.) |
+
+**Cuando un mercado no tiene estadísticas gratis**, el bot igual lo analiza, pero **limita la confianza a 40 % y no da stake** (si los datos son incompletos, el tope es 60 %). Los mercados de jugador, córners, tarjetas, etc. ya están preparados: cuando se conecte una API de pago con esas estadísticas, se llenarán sin cambiar la pantalla.
+
+**Línea:** en los mercados de totales, hándicap y jugador puedes escribir tu línea (por ejemplo `2.5`). Si la dejas vacía, el bot usa la línea principal de las casas de apuestas y, si no hay cuotas, una línea de referencia (te lo dice).
 
 ### Límites gratuitos que debes conocer
 
 | Servicio | Límite gratis |
 |----------|---------------|
 | football-data.org | 10 consultas por minuto |
-| The Odds API | 500 créditos al mes (un análisis gasta como máximo 1 crédito; se renuevan el día 1) |
+| BALLDONTLIE (NBA) | 5 consultas por minuto (un análisis usa 2; si repites el mismo partido, el bot guarda los datos 5 minutos) |
+| API de la NHL y API de la MLB | Sin clave ni límite publicado. Un análisis hace 2 consultas por deporte (una por equipo) y el bot guarda los datos 5 minutos. Son APIs públicas, **solo para uso personal** (ver «Uso de los datos») |
+| The Odds API | 500 créditos al mes. Un análisis gasta 1 crédito por cada región configurada (1 por defecto); los mercados adicionales (córners, tarjetas, 1er tiempo, mitades, jugadores) solo gastan si hay cuotas de ese partido. Se renuevan el día 1 |
 | Gemini | Cuota diaria y por minuto que cambia según el modelo (la ves en Google AI Studio). Si el primer modelo se agota, el bot prueba automáticamente un segundo. |
 
 > **Privacidad:** en el nivel gratuito de Gemini, Google puede usar lo que envías para mejorar sus productos. No escribas datos personales en el campo «Contexto adicional».
@@ -41,6 +78,7 @@ Bot de análisis de apuestas deportivas con **datos reales** e **IA**. Funciona 
 1. **Gemini** (la IA): entra a **https://aistudio.google.com/apikey** con tu cuenta de Google → **Create API key** → copia la clave.
 2. **football-data.org** (equipos y partidos): regístrate en **https://www.football-data.org/client/register**. El token te llega por correo (si lo pierdes, en la página de login usa *Forgot your token? Resend it*).
 3. **The Odds API** (cuotas): entra a **https://the-odds-api.com**, pide la clave del plan gratis y te llega por correo.
+4. **BALLDONTLIE** (solo si quieres analizar la **NBA**): regístrate gratis en **https://app.balldontlie.io** y copia tu clave del panel.
 
 > Guarda las claves en un lugar privado. **Nunca las pegues en el chat, en GitHub, en capturas de pantalla ni en `.env.example`.**
 
@@ -75,6 +113,7 @@ git push -u origin main
 | `GEMINI_API_KEY` | tu clave de Gemini | Sí |
 | `FOOTBALL_DATA_TOKEN` | tu token de football-data.org | Sí |
 | `ODDS_API_KEY` | tu clave de The Odds API | Recomendada (sin ella no hay cuotas) |
+| `BALLDONTLIE_API_KEY` | tu clave de balldontlie.io | Solo para la NBA |
 
 5. Clic en **"Deploy"** → listo en 2 minutos
 
@@ -87,11 +126,12 @@ Tu bot estará en una URL como: `https://tipsterbot-pro.vercel.app`
 | Nombre | Para qué sirve |
 |--------|----------------|
 | `GEMINI_MODEL` | Modelo(s) de Gemini separados por coma. Por defecto: `gemini-3.8-flash,gemini-3.5-flash-lite` |
-| `ODDS_REGIONS` | Regiones de casas de apuestas (por defecto `eu`; cada región extra gasta más créditos) |
+| `ODDS_REGIONS` | Regiones de casas de apuestas para los mercados normales (por defecto `eu`; cada región extra gasta más créditos) |
+| `ODDS_PROPS_REGIONS` | Regiones para los mercados de jugador y los de mitad de baloncesto (por defecto `us`, donde las casas los publican; cada región extra gasta más créditos) |
 | `APP_TIMEZONE` | Zona horaria de las horas que muestra el bot (por defecto `America/Tegucigalpa`) |
 | `ANTHROPIC_API_KEY` | Usar **Claude** en lugar de Gemini (requiere saldo en console.anthropic.com). Si están las dos claves, manda Gemini |
 | `AI_PROVIDER` | `gemini` o `claude`: fuerza una de las dos cuando están las dos claves |
-| `FOOTBALL_API_KEY` | Clave de API-Football / API-Sports (de pago): datos de fútbol alternativos y los otros deportes |
+| `FOOTBALL_API_KEY` | Clave de API-Football / API-Sports (de pago). **Ya no hace falta para la NBA, la NHL ni la MLB.** Sirve para fútbol alternativo y para las ligas que la versión gratis no cubre (KHL, LMB, LIDOM, Euroliga…). Si la API gratis de la NHL o la MLB falla y tienes esta clave, el bot usa API-Sports como respaldo |
 
 ---
 
@@ -123,7 +163,10 @@ Tu bot estará en una URL como: `https://tipsterbot-pro.vercel.app`
 1. Elige **Fútbol** y escribe la liga en «Liga / Competición» (por ejemplo `Premier League`). Con la liga escrita el bot encuentra los equipos con menos consultas. *«Europa League» y «MLS» aparecen como sugerencia, pero no están en la versión gratis.*
 2. Escribe los dos equipos, por ejemplo `Arsenal` y `Chelsea`. Suelen funcionar los nombres comunes (`Man City`, `Spurs`, `Barça`, `Juve`, `PSG`); si uno no se encuentra, prueba el nombre oficial.
 3. Si pones primero al visitante, el bot acomoda local y visitante según el calendario oficial y te lo avisa.
-4. Pulsa **↗ Analizar partido ahora**. Verás la forma de cada equipo, las cuotas (si ya existen) y el pick recomendado.
+4. Elige el **Mercado** que quieres analizar. En los de jugador escribe el nombre (por ejemplo `LeBron James`); en los de totales, hándicap y jugador puedes escribir tu **Línea** (por ejemplo `2.5`) o dejarla vacía para usar la de las casas.
+5. En **Hockey** y **Béisbol** el uso es igual: escribe los dos equipos (`Bruins` y `Maple Leafs`, `Yankees` y `Red Sox`) y deja «Liga» vacía o con NHL / MLB. En los mercados de béisbol del pitcher, escribe el nombre del abridor.
+6. Si el mercado no tiene estadísticas gratis (córners, tarjetas, jugadores…), el bot lo avisa, **limita la confianza a 40 %** y no recomienda stake. Puedes pegar tus datos en «Contexto adicional» para que la IA los use, pero la confianza se queda en ese tope porque el bot no puede verificarlos.
+7. Pulsa **↗ Analizar partido ahora**. Verás la forma de cada equipo, las cuotas del mercado (si ya existen) y el pick recomendado.
 
 ---
 
@@ -153,7 +196,7 @@ npm run dev
 tipsterbot-pwa/
 ├── pages/
 │   ├── api/
-│   │   └── analyze.js        ← Backend: football-data.org + The Odds API + Gemini (keys seguras)
+│   │   └── analyze.js        ← Backend: football-data.org / BALLDONTLIE / NHL / MLB + The Odds API + Gemini (keys seguras)
 │   ├── _app.js               ← Registra el Service Worker
 │   ├── _document.js          ← Meta tags iOS / Android
 │   └── index.js              ← Página principal
@@ -193,10 +236,12 @@ tipsterbot-pwa/
 |---------|------|-------|
 | Vercel | Free tier | $0/mes |
 | football-data.org | Free (12 competiciones, 10 consultas/min) | $0/mes |
+| BALLDONTLIE (NBA) | Plan gratis (5 consultas/min) | $0/mes |
+| API de la NHL y de la MLB | Públicas, sin clave (uso personal) | $0/mes |
 | The Odds API | Plan gratis (500 créditos/mes) | $0/mes |
 | Gemini (Google AI Studio) | Nivel gratuito (con límites diarios) | $0/mes |
 | Claude (opcional) | Pago por uso, requiere saldo | Depende del modelo (ver console.anthropic.com) |
-| API-Football (opcional) | Plan gratis solo con temporadas viejas; los planes de pago traen la actual | Ver api-sports.io |
+| API-Football (opcional) | Solo para ligas que la versión gratis no cubre. Su plan gratis trae temporadas viejas; los de pago traen la actual | Ver api-sports.io |
 
 ---
 
@@ -211,8 +256,29 @@ tipsterbot-pwa/
 | `No encontré "X" en los datos gratuitos…` | Equipo mal escrito o fuera de las 12 competiciones | Prueba el nombre en inglés u oficial; Liga MX y MLS no están cubiertas |
 | `Gemini 429` | Se acabó la cuota gratis (por minuto o por día) | Espera un minuto; la cuota diaria se renueva a medianoche (hora de California) |
 | `Gemini 400 … API key not valid` o `403` | La clave de Gemini es incorrecta o fue bloqueada | Crea otra en aistudio.google.com/apikey y actualízala en Vercel |
+| `Falta la variable BALLDONTLIE_API_KEY…` | Vercel no tiene la clave de la NBA | Agrégala y haz **Redeploy** |
+| `BALLDONTLIE 401…` | La clave de la NBA está mal copiada | Cópiala de nuevo desde app.balldontlie.io, sin espacios, y actualízala en Vercel |
+| `BALLDONTLIE 429…` | Pasaste de 5 consultas por minuto | Espera un minuto y reintenta |
+| `BALLDONTLIE no tiene partidos terminados…` | El equipo no jugó en los últimos 40 días (fuera de temporada) | Es normal en el receso; prueba con otro equipo |
 | `Sin cuotas. The Odds API 401…` (en las alertas) | Clave inválida o se acabaron los 500 créditos del mes | Revisa `ODDS_API_KEY`; el análisis sigue funcionando sin cuotas |
+| `Escribe el nombre del jugador…` | Los mercados de jugador necesitan el nombre | Escríbelo (por ejemplo `LeBron James`) y vuelve a analizar |
+| `La línea debe ser un número…` | La línea tiene letras o un formato raro | Usa solo números, con punto o coma: `2.5` o `-0.5` |
+| `The Odds API no tiene cuotas de «…» para este partido` (en las alertas) | Las casas aún no publican ese mercado (pasa seguido con córners, tarjetas y jugadores) | Es normal: el análisis sigue sin cuotas. Prueba más cerca del partido |
+| `«…» puede ser X o Y` (en las alertas) | Hay dos jugadores que se parecen a lo que escribiste | Escribe nombre y apellido |
+| `Sin estadísticas gratuitas de este mercado` | La API gratuita no trae esa estadística | Es normal: la confianza queda en 40 % como máximo y sin stake |
+| `La versión gratis de hockey solo cubre la NHL…` (o de béisbol, la MLB) | Escribiste en «Liga» otra competición (KHL, LIDOM, ligas menores…) | Deja «Liga» vacía o pon NHL / MLB. Para las otras ligas hace falta `FOOTBALL_API_KEY` |
+| `La MLB no tiene partidos terminados de … en los últimos 40 días` | Es el receso de la MLB (noviembre a marzo) | Es normal: vuelve a funcionar cuando empieza la temporada |
+| `La NHL no tiene partidos terminados de …` | La temporada de la NHL no ha empezado o el equipo no ha jugado | Es normal fuera de temporada |
+| `Los últimos partidos terminados de … son muy viejos…` (en las alertas) | La liga está en receso o recién terminó la temporada, así que esa «forma reciente» ya no sirve | El análisis sigue, pero con confianza máxima de 25 % |
+| `NHL (api-web.nhle.com) respondió con el error 403…` (o `MLB (statsapi.mlb.com)`) | La API pública no dejó pasar la consulta desde el servidor | Reintenta en unos minutos. Si sigue, avísame: tengo preparado un respaldo con `FOOTBALL_API_KEY` |
+| `…devolvió el calendario … en un formato que no reconozco` | La NHL o la MLB cambiaron cómo entregan los datos | Avísame con el mensaje completo para ajustar el bot |
 | `No hay un partido próximo programado…` | No hay un partido pendiente entre esos dos equipos en las competiciones cubiertas | Es normal: el bot analiza solo la forma reciente |
+
+---
+
+## 📜 Uso de los datos
+
+Las APIs de la NHL y de la MLB son públicas y **no tienen un contrato para terceros**: según los avisos de esas ligas, sus datos son para uso personal y no comercial, y las APIs pueden cambiar o cerrarse sin aviso. Si algún día quieres vender el servicio o abrirlo a clientes, conviene pasar a una fuente con licencia (por ejemplo API-Sports, que ya está preparada como respaldo).
 
 ---
 
