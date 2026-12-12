@@ -4,6 +4,7 @@
 //   1. Busca los dos equipos y sus últimos 5 partidos.
 //        • Fútbol GRATIS  → football-data.org (variable FOOTBALL_DATA_TOKEN)
 //        • NBA GRATIS     → BALLDONTLIE (variable BALLDONTLIE_API_KEY)
+//        • NHL y MLB GRATIS → APIs oficiales abiertas de la NHL y la MLB (no piden clave)
 //        • Fútbol / otros → API-Sports (API-Football, API-Basketball, API-Hockey, API-Baseball)
 //   2. Si hay un partido próximo entre ambos, trae las cuotas
 //        • The Odds API (gratis, variable ODDS_API_KEY, opcional) o API-Sports.
@@ -171,6 +172,573 @@ function resolveSport(raw) {
   const n = norm(raw);
   if (!n) return SPORTS.futbol;
   return SPORTS[SPORT_NAMES[n]] || null;
+}
+
+/* ══ MERCADOS ══════════════════════════════════════════════════════════════
+   Cada deporte tiene su lista de mercados (la misma que se ve en la pantalla). De cada mercado se sabe cómo
+   se liquida, qué estadística de los últimos 5 partidos le sirve y qué mercado de The Odds API trae sus cuotas.
+
+   Los mercados que hoy no tienen datos gratuitos (córners, tarjetas, fueras de juego, remates, props de jugadores)
+   ya están listos: en cuanto una API de pago llene estos campos OPCIONALES, el análisis los usa solo.
+     • En cada partido reciente de un equipo (las filas de «ultimos5»):
+         h1   = { f, c }   anotado y recibido en la 1ª mitad (fútbol: goles; baloncesto: puntos)
+         reg3 = "W"|"D"|"L"  resultado a los 60 minutos (hockey)
+         ext  = { corners_f, corners_c, tarjetas_f, tarjetas_c, fueras_f, fueras_c, remates_f, remates_c }  (fútbol)
+     • En lo que devuelve cada loader: jugador = { valores: [ ... ] } con la estadística del jugador elegido en sus
+       últimos partidos (más reciente primero), para los mercados de jugador.                                         */
+
+const num = v => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const round1 = n => Math.round(n * 10) / 10;
+const halfLine = n => Math.floor(n) + 0.5; // la línea "x.5" más cercana
+const signed = n => (n > 0 ? "+" + n : String(n));
+const MIN_ROWS = 3; // con menos partidos con el dato no hay estadística que valga
+const NO_DATA_MAX_CONF = 40; // tope de confianza si el mercado no tiene datos
+const PARTIAL_DATA_MAX_CONF = 60; // tope si los datos son incompletos
+
+const OU = ["MAS", "MENOS"];
+
+const FALTA_EXTRA_FUTBOL =
+  "Las fuentes gratuitas (football-data.org) no traen córners, tarjetas, fueras de juego ni remates de los partidos recientes: " +
+  "no hay estadísticas propias de este mercado.";
+const FALTA_JUGADOR =
+  "Las fuentes gratuitas no incluyen estadísticas por jugador (ni alineaciones ni si va a jugar): no hay forma de medir su rendimiento reciente.";
+
+// Estadística de un mercado: cómo se lee de cada partido reciente (a favor / en contra). null = ese partido no trae el dato.
+const rowF = r => num(r.gf);
+const rowC = r => num(r.gc);
+const h1F = r => (r.h1 ? num(r.h1.f) : null);
+const h1C = r => (r.h1 ? num(r.h1.c) : null);
+const extOf = k => r => (r.ext ? num(r.ext[k]) : null);
+// Hockey: el marcador oficial suma el gol de los penales al ganador (3-2 en penales = 2-2 en goles), pero en el total no cuenta.
+const noPenF = r => (num(r.gf) === null ? null : num(r.gf) - (r.pen === "W" ? 1 : 0));
+const noPenC = r => (num(r.gc) === null ? null : num(r.gc) - (r.pen === "L" ? 1 : 0));
+const STAT_DEFS = {
+  goles:     { nombre: "goles", f: rowF, c: rowC },
+  goles_hockey: { nombre: "goles", f: noPenF, c: noPenC },
+  goles_1t:  { nombre: "goles del primer tiempo", f: h1F, c: h1C, falta: "No llegó el marcador del primer tiempo de los partidos recientes (la fuente gratuita no lo trae)." },
+  corners:   { nombre: "córners", f: extOf("corners_f"), c: extOf("corners_c"), falta: FALTA_EXTRA_FUTBOL },
+  tarjetas:  { nombre: "tarjetas", f: extOf("tarjetas_f"), c: extOf("tarjetas_c"), falta: FALTA_EXTRA_FUTBOL },
+  fueras:    { nombre: "fueras de juego", f: extOf("fueras_f"), c: extOf("fueras_c"), falta: FALTA_EXTRA_FUTBOL },
+  remates:   { nombre: "remates a puerta", f: extOf("remates_f"), c: extOf("remates_c"), falta: FALTA_EXTRA_FUTBOL },
+  puntos:    { nombre: "puntos", f: rowF, c: rowC },
+  puntos_1t: { nombre: "puntos de la primera mitad", f: h1F, c: h1C, falta: "No llegaron los puntos por cuarto de los partidos recientes (la fuente gratuita no los trae o vienen vacíos)." },
+  carreras:  { nombre: "carreras", f: rowF, c: rowC }
+};
+
+const KIND_ES = {
+  winner2: "ganador del partido", winner3: "resultado 1X2", winner_h1: "ganador de la primera mitad",
+  total: "total (más / menos)", handicap: "hándicap", btts: "ambos equipos marcan",
+  dc: "doble oportunidad", prop: "jugador (más / menos)"
+};
+
+/* ── Lista de mercados por deporte (los textos de «label» son los mismos de la pantalla) ── */
+
+const MARKETS = {
+  futbol: [
+    {
+      id: "1x2", label: "1X2 (Resultado)", kind: "winner3", cols: ["1", "X", "2"],
+      odds: { src: "board", key: "h2h" }, aliases: ["resultado", "ganador del partido"],
+      rules: "Resultado a los 90 minutos más el descuento (no cuenta la prórroga ni los penales): 1 = gana el local, X = empate, 2 = gana el visitante.",
+      pick: "Victoria del local (1)", alt: "Doble oportunidad 1X"
+    },
+    {
+      id: "goles", label: "Total de goles (Over/Under)", kind: "total", stat: "goles", cands: [1.5, 2.5, 3.5], defLine: 2.5, cols: OU,
+      odds: { src: "board", key: "totals" }, aliases: ["total de goles"], aliasLine: { "over under 2 5": 2.5, "over under 3 5": 3.5 },
+      rules: "Suma de los goles de los dos equipos en los 90 minutos más el descuento (no cuenta la prórroga ni los penales). La línea más usada es 2.5.",
+      pick: "Más de 2.5 goles", alt: "Menos de 3.5 goles"
+    },
+    {
+      id: "dc", label: "Doble oportunidad", kind: "dc", cols: ["1X", "12", "X2"],
+      odds: { src: "event", key: "double_chance" }, aliases: [],
+      rules: "Dos de los tres resultados a los 90 minutos más el descuento: 1X = gana o empata el local, 12 = gana cualquiera de los dos (no hay empate), X2 = gana o empata el visitante.",
+      pick: "Doble oportunidad X2 (visitante o empate)", alt: "Menos de 3.5 goles"
+    },
+    {
+      id: "btts", label: "BTTS (Ambos marcan)", kind: "btts", cols: ["SI", "NO"],
+      odds: { src: "event", key: "btts" }, aliases: ["btts"],
+      rules: "Sí = los dos equipos marcan al menos un gol en los 90 minutos más el descuento; No = al menos uno se queda en cero.",
+      pick: "Ambos equipos marcan: Sí", alt: "Más de 2.5 goles"
+    },
+    {
+      id: "corners", label: "Total de córners", kind: "total", stat: "corners", cands: [8.5, 9.5, 10.5], defLine: 9.5, cols: OU,
+      odds: { src: "event", key: "alternate_totals_corners" }, aliases: [],
+      rules: "Córners (tiros de esquina) de los dos equipos sumados en el tiempo reglamentario. La línea más usada va de 8.5 a 10.5.",
+      pick: "Más de 9.5 córners", alt: "Menos de 10.5 córners"
+    },
+    {
+      id: "handicap", label: "Hándicap", kind: "handicap", stat: "goles", cols: ["1", "2"],
+      odds: { src: "board", key: "spreads" }, aliases: ["handicap asiatico", "handicap"],
+      rules: "Se le suma o resta una ventaja de goles a un equipo y se compara con el resultado a los 90 minutos. La «línea» es la del local: -1.5 significa que el local da 1.5 goles y +1.5 que los recibe; el visitante tiene la línea contraria. En líneas de cuarto (0.25 o 0.75) la apuesta puede ganarse o perderse a medias.",
+      pick: "Local -1.5 (hándicap)", alt: "Visitante +1.5 (hándicap)"
+    },
+    {
+      id: "tarjetas", label: "Total de tarjetas", kind: "total", stat: "tarjetas", cands: [3.5, 4.5, 5.5], defLine: 4.5, cols: OU,
+      odds: { src: "event", key: "alternate_totals_cards" }, aliases: [],
+      rules: "Tarjetas de los dos equipos sumadas. Muchas casas cuentan amarilla = 1 y roja = 2, pero cada casa lo define: confírmalo en la tuya. La línea más usada va de 3.5 a 5.5.",
+      pick: "Más de 4.5 tarjetas", alt: "Menos de 5.5 tarjetas"
+    },
+    {
+      id: "goles1t", label: "Total de goles 1er tiempo", kind: "total", stat: "goles_1t", cands: [0.5, 1.5, 2.5], defLine: 1.5, cols: OU,
+      odds: { src: "event", key: "totals_h1" }, aliases: [],
+      rules: "Goles de los dos equipos en el primer tiempo (45 minutos más el descuento). Las líneas más usadas son 0.5 y 1.5.",
+      pick: "Más de 0.5 goles en el primer tiempo", alt: "Menos de 1.5 goles en el primer tiempo"
+    },
+    {
+      id: "fueras", label: "Total de fueras de juego", kind: "total", stat: "fueras", cands: [2.5, 3.5, 4.5], defLine: 3.5, cols: OU,
+      odds: null, noOdds: "The Odds API no ofrece este mercado", aliases: [],
+      rules: "Fueras de juego (offsides) de los dos equipos sumados. Lo cuenta la fuente oficial de datos de cada casa. La línea más usada va de 3.5 a 5.5.",
+      pick: "Más de 3.5 fueras de juego", alt: "Menos de 4.5 fueras de juego"
+    },
+    {
+      id: "remates", label: "Total de remates a puerta", kind: "total", stat: "remates", cands: [7.5, 8.5, 9.5], defLine: 8.5, cols: OU,
+      odds: null, noOdds: "The Odds API solo trae los remates a puerta de cada jugador, no el total del partido", aliases: [],
+      rules: "Remates a puerta (tiros al arco) de los dos equipos sumados. La línea más usada va de 7.5 a 10.5.",
+      pick: "Más de 8.5 remates a puerta", alt: "Menos de 9.5 remates a puerta"
+    }
+  ],
+  baloncesto: [
+    {
+      id: "ganador", label: "Ganador del partido", kind: "winner2", cols: ["1", "2"],
+      odds: { src: "board", key: "h2h" }, aliases: [],
+      rules: "Quién gana el partido; cuenta la prórroga si la hay (no hay empates).",
+      pick: "Gana el local (1)", alt: "Más de 220.5 puntos totales"
+    },
+    {
+      id: "puntos", label: "Total de puntos (Over/Under)", kind: "total", stat: "puntos", autoStep: 5, cols: OU,
+      odds: { src: "board", key: "totals" }, aliases: ["total de puntos"],
+      rules: "Puntos de los dos equipos sumados, prórroga incluida (la gran mayoría de las casas). En la NBA la línea suele estar entre 210 y 240.",
+      pick: "Más de 224.5 puntos totales", alt: "Menos de 229.5 puntos totales"
+    },
+    {
+      id: "ganador1h", label: "Ganador 1ra mitad", kind: "winner_h1", stat: "puntos_1t", cols: ["1", "2"],
+      odds: { src: "event", key: "h2h_h1", props: true }, aliases: [],
+      rules: "Quién va ganando al terminar el 2.º cuarto (los dos primeros cuartos; la prórroga no cuenta). Puede haber empate: según la casa se devuelve la apuesta o hay una tercera opción.",
+      pick: "Gana el local en la primera mitad (1)", alt: "Más de 110.5 puntos en la primera mitad"
+    },
+    {
+      id: "puntos1h", label: "Total de puntos 1ra mitad", kind: "total", stat: "puntos_1t", autoStep: 3, cols: OU,
+      odds: { src: "event", key: "totals_h1", props: true }, aliases: [],
+      rules: "Puntos de los dos equipos sumados en los dos primeros cuartos (la prórroga no cuenta).",
+      pick: "Más de 112.5 puntos en la primera mitad", alt: "Menos de 115.5 puntos en la primera mitad"
+    },
+    {
+      id: "p_puntos", label: "Jugador: Puntos", kind: "prop", stat: "puntos", pname: "puntos", cols: OU,
+      odds: { src: "event", key: "player_points", props: true }, aliases: [],
+      rules: "Puntos del jugador en el partido (prórroga incluida). Si el jugador no juega, la mayoría de las casas anulan la apuesta.",
+      pick: "Jugador más de 24.5 puntos", alt: "Jugador menos de 27.5 puntos"
+    },
+    {
+      id: "p_rebotes", label: "Jugador: Rebotes", kind: "prop", stat: "rebotes", pname: "rebotes", cols: OU,
+      odds: { src: "event", key: "player_rebounds", props: true }, aliases: [],
+      rules: "Rebotes (ofensivos + defensivos) del jugador en el partido (prórroga incluida). Si no juega, la mayoría de las casas anulan la apuesta.",
+      pick: "Jugador más de 8.5 rebotes", alt: "Jugador menos de 10.5 rebotes"
+    },
+    {
+      id: "p_bloqueos", label: "Jugador: Bloqueos", kind: "prop", stat: "bloqueos", pname: "bloqueos", cols: OU,
+      odds: { src: "event", key: "player_blocks", props: true }, aliases: [],
+      rules: "Bloqueos (tapones) del jugador en el partido (prórroga incluida). Si no juega, la mayoría de las casas anulan la apuesta.",
+      pick: "Jugador más de 1.5 bloqueos", alt: "Jugador menos de 2.5 bloqueos"
+    }
+  ],
+  beisbol: [
+    {
+      id: "ganador", label: "Ganador del partido", kind: "winner2", cols: ["1", "2"],
+      odds: { src: "board", key: "h2h" }, aliases: [],
+      rules: "Quién gana el partido; incluye las entradas extra (extra innings) si las hay. No hay empates.",
+      pick: "Gana el local (1)", alt: "Más de 8.5 carreras totales"
+    },
+    {
+      id: "carreras", label: "Total de carreras (Over/Under)", kind: "total", stat: "carreras", autoStep: 1, cols: OU,
+      odds: { src: "board", key: "totals" }, aliases: ["total de carreras"],
+      rules: "Carreras de los dos equipos sumadas; incluye las entradas extra (extra innings). La línea más usada va de 7.5 a 9.5.",
+      pick: "Más de 8.5 carreras", alt: "Menos de 9.5 carreras"
+    },
+    {
+      id: "handicap", label: "Handicap (run line)", kind: "handicap", stat: "carreras", cols: ["1", "2"],
+      odds: { src: "board", key: "spreads" }, aliases: ["run line handicap"],
+      rules: "Run line: lo normal es ±1.5 carreras (el favorito da 1.5); incluye las entradas extra. La «línea» es la del local: -1.5 significa que el local da 1.5 carreras; el visitante tiene la línea contraria.",
+      pick: "Local -1.5 (run line)", alt: "Visitante +1.5 (run line)"
+    },
+    {
+      id: "p_hits", label: "Jugador: Hits", kind: "prop", stat: "hits", pname: "hits", cols: OU,
+      odds: { src: "event", key: "batter_hits", props: true }, aliases: [],
+      rules: "Hits del bateador en el partido (extra innings incluidas). Si el bateador no juega, la mayoría de las casas anulan la apuesta. Línea habitual: 0.5 o 1.5.",
+      pick: "Bateador más de 0.5 hits", alt: "Bateador más de 1.5 hits"
+    },
+    {
+      id: "p_hr", label: "Jugador: Home runs", kind: "prop", stat: "home_runs", pname: "home runs", cols: OU,
+      odds: { src: "event", key: "batter_home_runs", props: true }, aliases: [],
+      rules: "Home runs (jonrones) del bateador en el partido (extra innings incluidas). Si no juega, la mayoría de las casas anulan la apuesta. Línea habitual: 0.5.",
+      pick: "Bateador más de 0.5 home runs", alt: "Bateador menos de 0.5 home runs"
+    },
+    {
+      id: "p_bases", label: "Jugador: Bases totales", kind: "prop", stat: "bases", pname: "bases totales", cols: OU,
+      odds: { src: "event", key: "batter_total_bases", props: true }, aliases: [],
+      rules: "Bases totales del bateador: sencillo = 1, doble = 2, triple = 3, jonrón = 4 (extra innings incluidas). Si no juega, la mayoría de las casas anulan la apuesta. Línea habitual: 1.5.",
+      pick: "Bateador más de 1.5 bases totales", alt: "Bateador menos de 2.5 bases totales"
+    },
+    {
+      id: "p_ponches", label: "Pitcher abridor: Ponches", kind: "prop", stat: "ponches", pname: "ponches del pitcher abridor", cols: OU, pitcher: true,
+      odds: { src: "event", key: "pitcher_strikeouts", props: true }, aliases: [],
+      rules: "Ponches (strikeouts) del pitcher abridor. Si el pitcher no abre el partido, la mayoría de las casas anulan la apuesta. Línea habitual: 4.5 a 8.5.",
+      pick: "Pitcher más de 5.5 ponches", alt: "Pitcher menos de 6.5 ponches"
+    }
+  ],
+  hockey: [
+    {
+      id: "ganador", label: "Ganador del partido (incl. prórroga y penales)", kind: "winner2", cols: ["1", "2"],
+      odds: { src: "board", key: "h2h" }, aliases: ["ganador del partido"],
+      rules: "Quién gana el partido incluyendo la prórroga y los penales (no hay empates).",
+      pick: "Gana el local (1)", alt: "Más de 5.5 goles totales"
+    },
+    {
+      id: "handicap", label: "Handicap (puck line)", kind: "handicap", stat: "goles", cols: ["1", "2"],
+      odds: { src: "board", key: "spreads" }, aliases: ["puck line handicap"],
+      rules: "Puck line: lo normal es ±1.5 goles (el favorito da 1.5). Lo habitual es que cuente el resultado final incluida la prórroga, de modo que una victoria en penales es por 1 gol (confírmalo en tu casa). La «línea» es la del local: -1.5 significa que el local da 1.5 goles; el visitante tiene la línea contraria.",
+      pick: "Local -1.5 (puck line)", alt: "Visitante +1.5 (puck line)"
+    },
+    {
+      id: "goles", label: "Total de goles (Over/Under)", kind: "total", stat: "goles_hockey", autoStep: 1, cols: OU,
+      odds: { src: "board", key: "totals" }, aliases: ["total de goles"],
+      rules: "Goles de los dos equipos sumados. Lo habitual es que cuente la prórroga pero no los penales (confírmalo en tu casa). La línea más usada es 5.5 o 6.5.",
+      pick: "Más de 5.5 goles", alt: "Menos de 6.5 goles"
+    },
+    {
+      id: "dc", label: "Doble oportunidad (60 min)", kind: "dc", ref3: true, stat: "goles", cols: ["1X", "12", "X2"],
+      odds: { src: "event", key: "h2h_3_way", props: true }, aliases: ["1x2 tiempo reglamentario"],
+      rules: "Sobre el resultado a los 60 minutos reglamentarios, sin prórroga ni penales (un partido que llega a prórroga cuenta como EMPATE): 1X = gana o empata el local, 12 = gana cualquiera en los 60 minutos, X2 = gana o empata el visitante. Las casas ofrecen el 1X2 a 60 minutos; la doble oportunidad se calcula sumando dos de sus tres resultados.",
+      pick: "Doble oportunidad 1X (local o empate a 60 min)", alt: "Más de 5.5 goles"
+    },
+    {
+      id: "p_remates", label: "Jugador: Remates a puerta", kind: "prop", stat: "remates_jugador", pname: "remates a puerta", cols: OU,
+      odds: { src: "event", key: "player_shots_on_goal", props: true }, aliases: [],
+      rules: "Remates a puerta (shots on goal) del jugador en el partido; si no juega, la mayoría de las casas anulan la apuesta. Línea habitual: 1.5 a 3.5.",
+      pick: "Jugador más de 2.5 remates a puerta", alt: "Jugador menos de 3.5 remates a puerta"
+    },
+    {
+      id: "p_goles", label: "Jugador: Goles", kind: "prop", stat: "goles_jugador", pname: "goles", cols: OU,
+      odds: { src: "event", key: "player_goals", props: true }, aliases: [],
+      rules: "Goles del jugador en el partido (la línea 0.5 equivale a «marca al menos un gol»); si no juega, la mayoría de las casas anulan la apuesta.",
+      pick: "Jugador más de 0.5 goles", alt: "Jugador más de 2.5 remates a puerta"
+    },
+    {
+      id: "p_puntos", label: "Jugador: Puntos", kind: "prop", stat: "puntos_jugador", pname: "puntos (goles + asistencias)", cols: OU,
+      odds: { src: "event", key: "player_points", props: true }, aliases: [],
+      rules: "Puntos del jugador = goles + asistencias; si no juega, la mayoría de las casas anulan la apuesta. Línea habitual: 0.5 o 1.5.",
+      pick: "Jugador más de 0.5 puntos", alt: "Jugador más de 1.5 puntos"
+    }
+  ]
+};
+
+// El mercado que eligió el usuario (el texto exacto de la pantalla o un nombre antiguo). Sin texto = el primero del deporte.
+// null = nombre desconocido: el análisis sigue como antes, solo con ese texto.
+function resolveMarket(cfg, raw) {
+  const list = MARKETS[cfg.key] || [];
+  const n = norm(raw);
+  if (!n) return list[0] || null;
+  for (const mk of list) {
+    if (norm(mk.label) === n || (mk.aliases || []).some(a => norm(a) === n)) return mk;
+    if (mk.aliasLine && mk.aliasLine[n] != null) return { ...mk, forcedLine: mk.aliasLine[n] };
+  }
+  return null;
+}
+
+// "2,5" → 2.5, "−1.5" → -1.5, "+1" → 1. Vacío = null; si no es un número válido = NaN.
+function parseLine(raw) {
+  const t = String(raw == null ? "" : raw).trim().replace(/[−–—]/g, "-").replace(",", ".").replace(/\s+/g, "");
+  if (!t) return null;
+  if (!/^[+-]?\d{1,3}(\.\d{1,2})?$/.test(t)) return NaN;
+  return Number(t);
+}
+
+/* ── Estadísticas del mercado, calculadas SOLO con los últimos 5 partidos ───────────────────────────── */
+
+// [{ f, c }] de los partidos que traen el dato (el orden es el de la lista: el más reciente primero).
+function seriesOf(rows, def) {
+  const out = [];
+  for (const r of rows) {
+    const f = def.f(r);
+    const c = def.c(r);
+    if (f !== null && c !== null) out.push({ f, c });
+  }
+  return out;
+}
+const avgOf = (items, k) => (items.length ? items.reduce((s, x) => s + x[k], 0) / items.length : null);
+const outOf = (k, n) => k + " de " + n;
+
+// Para totales: contra las líneas dadas, cuántos partidos superaron / igualaron la línea.
+function overCounts(totals, lines) {
+  const n = totals.length;
+  const o = {};
+  for (const L of lines) {
+    const more = totals.filter(v => v > L).length;
+    if (Number.isInteger(L)) {
+      const eq = totals.filter(v => v === L).length;
+      o[String(L)] = "más " + more + ", igual " + eq + ", menos " + (n - more - eq) + " (de " + n + ")";
+    } else {
+      o[String(L)] = "más " + outOf(more, n);
+    }
+  }
+  return o;
+}
+
+function lineSet(mk, line, proj) {
+  let set = [];
+  if (Array.isArray(mk.cands)) set = mk.cands.slice();
+  else if (mk.autoStep && proj != null) {
+    const c = halfLine(proj);
+    set = [c - mk.autoStep, c, c + mk.autoStep];
+  }
+  if (line != null) set.push(line);
+  return [...new Set(set)].filter(L => L > 0).sort((a, b) => a - b);
+}
+
+function statTotal(mk, rows1, rows2, line) {
+  const def = STAT_DEFS[mk.stat];
+  if (!def) return { datos: "sin_datos", nota: FALTA_JUGADOR, est: null };
+  const s1 = seriesOf(rows1, def);
+  const s2 = seriesOf(rows2, def);
+  if (Math.min(s1.length, s2.length) < MIN_ROWS) return { datos: "sin_datos", nota: def.falta || "No hay datos de este mercado.", est: null };
+  const proj = (avgOf(s1, "f") + avgOf(s2, "c") + avgOf(s2, "f") + avgOf(s1, "c")) / 2;
+  const lines = lineSet(mk, line, proj);
+  const blk = items => {
+    const t = items.map(x => x.f + x.c);
+    return {
+      partidos_con_dato: items.length,
+      total_por_partido_mas_reciente_primero: t,
+      promedio_total: round1(t.reduce((a, b) => a + b, 0) / t.length),
+      promedio_a_favor: round1(avgOf(items, "f")),
+      promedio_en_contra: round1(avgOf(items, "c")),
+      partidos_con_mas_de: overCounts(t, lines)
+    };
+  };
+  const full = Math.min(s1.length, s2.length) >= Math.min(rows1.length, rows2.length);
+  return {
+    datos: full ? "completos" : "parciales",
+    nota: full ? null : "Algunos de los últimos partidos no traen este dato (" + def.nombre + "): la muestra es más pequeña.",
+    proj: round1(proj),
+    est: {
+      estadistica: def.nombre + " totales del partido",
+      proyeccion_total_simple: round1(proj),
+      como_se_calcula_la_proyeccion: "promedio de (lo que anota cada equipo + lo que recibe el rival)",
+      lineas_analizadas: lines,
+      local: blk(s1),
+      visitante: blk(s2)
+    }
+  };
+}
+
+function statHandicap(mk, rows1, rows2, line) {
+  const def = STAT_DEFS[mk.stat];
+  const s1 = seriesOf(rows1, def);
+  const s2 = seriesOf(rows2, def);
+  if (Math.min(s1.length, s2.length) < MIN_ROWS) return { datos: "sin_datos", nota: "No hay marcadores suficientes para medir el hándicap.", est: null };
+  const m1 = s1.map(x => x.f - x.c);
+  const m2 = s2.map(x => x.f - x.c);
+  const proj = (avgOf(s1, "f") - avgOf(s1, "c") - (avgOf(s2, "f") - avgOf(s2, "c"))) / 2;
+  const cover = (margins, h) => {
+    const win = margins.filter(m => m + h > 0).length;
+    const push = margins.filter(m => m + h === 0).length;
+    return outOf(win, margins.length) + (push ? " (+" + push + " con devolución)" : "");
+  };
+  const blk = (margins, h) => {
+    const o = {
+      diferencias_de_marcador_mas_reciente_primero: margins,
+      diferencia_media: round1(margins.reduce((a, b) => a + b, 0) / margins.length)
+    };
+    if (h !== null) o["cubriria_su_handicap_(" + signed(h) + ")"] = cover(margins, h);
+    return o;
+  };
+  const full = Math.min(s1.length, s2.length) >= Math.min(rows1.length, rows2.length);
+  return {
+    datos: full ? "completos" : "parciales",
+    nota: null,
+    proj: round1(proj),
+    est: {
+      lectura: "diferencia = anotado menos recibido en cada partido reciente de ese equipo (positivo = ganó por esa diferencia)",
+      diferencia_esperada_local_menos_visitante_sin_ventaja_de_local: round1(proj),
+      linea_del_local: line !== null ? line : null,
+      linea_del_visitante: line !== null ? -line : null,
+      local: blk(m1, line !== null ? line : null),
+      visitante: blk(m2, line !== null ? -line : null)
+    }
+  };
+}
+
+// Cuántos ganó / empató / perdió en esa lista de partidos (r.res = W / D / L).
+function wdl(rows, key, withDraws = true) {
+  const k = key || "res";
+  const o = { ganados: rows.filter(r => r[k] === "W").length };
+  if (withDraws) o.empatados = rows.filter(r => r[k] === "D").length;
+  o.perdidos = rows.filter(r => r[k] === "L").length;
+  return o;
+}
+
+function statWinner(mk, rows1, rows2) {
+  const home = rows1.filter(r => r.loc === "L");
+  const away = rows2.filter(r => r.loc === "V");
+  const diff = rows => (rows.length ? round1(rows.reduce((s, r) => s + (r.gf - r.gc), 0) / rows.length) : null);
+  const blk = (rows, cond) => ({
+    en_su_condicion: { condicion: cond, partidos: rows.length, ...wdl(rows, "res", mk.kind === "winner3") },
+    diferencia_media_en_su_condicion: diff(rows)
+  });
+  const a = rows1.reduce((s, r) => s + (r.gf - r.gc), 0) / rows1.length;
+  const b = rows2.reduce((s, r) => s + (r.gf - r.gc), 0) / rows2.length;
+  return {
+    datos: "completos",
+    nota: null,
+    est: {
+      local: blk(home, "local"),
+      visitante: blk(away, "visitante"),
+      diferencia_esperada_local_menos_visitante_sin_ventaja_de_local: round1((a - b) / 2)
+    }
+  };
+}
+
+function statWinnerH1(mk, rows1, rows2) {
+  const def = STAT_DEFS[mk.stat];
+  const s1 = seriesOf(rows1, def);
+  const s2 = seriesOf(rows2, def);
+  if (Math.min(s1.length, s2.length) < MIN_ROWS) return { datos: "sin_datos", nota: def.falta, est: null };
+  const blk = items => {
+    const m = items.map(x => x.f - x.c);
+    return {
+      partidos_con_dato: items.length,
+      ventaja_al_descanso_mas_reciente_primero: m,
+      ganaba_al_descanso: outOf(m.filter(v => v > 0).length, m.length),
+      empataba_al_descanso: outOf(m.filter(v => v === 0).length, m.length),
+      perdia_al_descanso: outOf(m.filter(v => v < 0).length, m.length),
+      ventaja_media_al_descanso: round1(m.reduce((a, b) => a + b, 0) / m.length)
+    };
+  };
+  const proj = (avgOf(s1, "f") - avgOf(s1, "c") - (avgOf(s2, "f") - avgOf(s2, "c"))) / 2;
+  const full = Math.min(s1.length, s2.length) >= Math.min(rows1.length, rows2.length);
+  return {
+    datos: full ? "completos" : "parciales",
+    nota: full ? null : "Algunos de los últimos partidos no traen el marcador de la primera mitad: la muestra es más pequeña.",
+    est: {
+      local: blk(s1),
+      visitante: blk(s2),
+      diferencia_esperada_en_la_primera_mitad_local_menos_visitante: round1(proj)
+    }
+  };
+}
+
+function statBtts(mk, rows1, rows2) {
+  const blk = rows => ({
+    partidos: rows.length,
+    ambos_marcaron: outOf(rows.filter(r => r.gf > 0 && r.gc > 0).length, rows.length),
+    el_equipo_no_marco: outOf(rows.filter(r => r.gf === 0).length, rows.length),
+    dejo_la_porteria_a_cero: outOf(rows.filter(r => r.gc === 0).length, rows.length)
+  });
+  const yes = [...rows1, ...rows2].filter(r => r.gf > 0 && r.gc > 0).length;
+  return {
+    datos: "completos",
+    nota: null,
+    est: {
+      local: blk(rows1),
+      visitante: blk(rows2),
+      partidos_con_ambos_marcando_entre_los_dos_equipos: outOf(yes, rows1.length + rows2.length)
+    }
+  };
+}
+
+// Doble oportunidad. En hockey se usa el resultado a 60 minutos (reg3) si viene; si no, el resultado final.
+function statDc(mk, rows1, rows2) {
+  const use60 = !!mk.ref3;
+  const n60 = rows => rows.filter(r => r.reg3).length;
+  const have60 = use60 && Math.min(n60(rows1), n60(rows2)) >= MIN_ROWS;
+  const key = have60 ? "reg3" : "res";
+  const pick = rows => (have60 ? rows.filter(r => r.reg3) : rows);
+  const blk = (rows, cond, condRows) => {
+    const r = pick(rows);
+    const t = wdl(r, key);
+    return {
+      partidos: r.length,
+      ...t,
+      no_pierde: outOf(t.ganados + t.empatados, r.length),
+      no_gana: outOf(t.empatados + t.perdidos, r.length),
+      empata: outOf(t.empatados, r.length),
+      en_su_condicion: { condicion: cond, partidos: pick(condRows).length, ...wdl(pick(condRows), key) }
+    };
+  };
+  let nota = null;
+  let datos = "completos";
+  if (use60 && !have60) {
+    datos = "parciales";
+    nota = "No se pudo separar el resultado a los 60 minutos: aquí las victorias en prórroga o penales cuentan como victoria. Una doble oportunidad a 60 minutos tiene más empates de los que se ven.";
+  } else if (use60 && Math.min(n60(rows1), n60(rows2)) < Math.min(rows1.length, rows2.length)) {
+    datos = "parciales";
+    nota = "Algunos partidos no traen el resultado a 60 minutos.";
+  }
+  return {
+    datos,
+    nota,
+    est: {
+      resultado_usado: have60 ? "a los 60 minutos reglamentarios" : use60 ? "final del partido (incluye prórroga y penales)" : "a los 90 minutos",
+      lectura: "1X = el local no pierde; X2 = el visitante no pierde; 12 = el partido no termina empatado",
+      local: blk(rows1, "local", rows1.filter(r => r.loc === "L")),
+      visitante: blk(rows2, "visitante", rows2.filter(r => r.loc === "V"))
+    }
+  };
+}
+
+// Mercados de jugador: sin estadísticas por jugador en las fuentes gratuitas (a menos que venga data.jugador).
+function statProp(mk, line, jugador) {
+  const vals = jugador && Array.isArray(jugador.valores) ? jugador.valores.map(num).filter(v => v !== null) : [];
+  if (vals.length < MIN_ROWS) return { datos: "sin_datos", nota: FALTA_JUGADOR, est: null };
+  const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+  const lines = lineSet({ autoStep: Math.max(1, Math.round(mean * 0.2)) }, line, mean);
+  return {
+    datos: vals.length >= 5 ? "completos" : "parciales",
+    nota: vals.length >= 5 ? null : "Solo hay " + vals.length + " partidos del jugador.",
+    est: {
+      estadistica: mk.pname + " del jugador por partido (más reciente primero)",
+      valores: vals,
+      promedio: round1(mean),
+      partidos_con_mas_de: overCounts(vals, lines)
+    }
+  };
+}
+
+const LINE_ORIGIN = {
+  usuario: "la escribió el usuario",
+  cuotas: "es la línea principal de las casas de apuestas",
+  referencia: "es solo una línea típica de referencia (NO viene de una casa de apuestas)"
+};
+
+// Todo lo que la IA necesita saber del mercado elegido. Nunca lanza error.
+function marketStats(mk, ctx) {
+  const { rows1, rows2, line, lineSrc, player, jugadorResuelto, jugadorData } = ctx;
+  let r;
+  try {
+    if (mk.kind === "total") r = statTotal(mk, rows1, rows2, line);
+    else if (mk.kind === "handicap") r = statHandicap(mk, rows1, rows2, line);
+    else if (mk.kind === "winner2" || mk.kind === "winner3") r = statWinner(mk, rows1, rows2);
+    else if (mk.kind === "winner_h1") r = statWinnerH1(mk, rows1, rows2);
+    else if (mk.kind === "btts") r = statBtts(mk, rows1, rows2);
+    else if (mk.kind === "dc") r = statDc(mk, rows1, rows2);
+    else if (mk.kind === "prop") r = statProp(mk, line, jugadorData);
+    else r = { datos: "sin_datos", nota: "Mercado sin estadísticas.", est: null };
+  } catch (e) {
+    r = { datos: "sin_datos", nota: "No se pudieron calcular las estadísticas de este mercado.", est: null };
+  }
+  const hasLine = mk.kind === "total" || mk.kind === "handicap" || mk.kind === "prop";
+  const shownLine = hasLine ? (line !== null && line !== undefined ? line : null) : null;
+  const payload = { nombre: mk.label, tipo: KIND_ES[mk.kind], reglas: mk.rules };
+  if (mk.kind === "prop") payload.jugador = jugadorResuelto || player || null;
+  if (hasLine) {
+    payload.linea = shownLine;
+    payload.origen_de_la_linea = shownLine !== null ? LINE_ORIGIN[lineSrc] || null : null;
+    if (shownLine === null) payload.sin_linea = "No hay línea: ni la escribió el usuario ni la publican las casas. No inventes una línea de casa; si propones una, di que es tuya.";
+  }
+  payload.datos = r.datos;
+  if (r.nota) payload.aviso_de_datos = r.nota;
+  payload.estadisticas = r.est;
+  const alertas = [];
+  if (r.datos === "sin_datos") alertas.push("Mercado «" + mk.label + "» sin estadísticas gratuitas: " + (r.nota || "no hay datos suficientes") + " La confianza queda limitada a " + NO_DATA_MAX_CONF + "%.");
+  else if (r.datos === "parciales" && r.nota) alertas.push(r.nota);
+  return { datos: r.datos, payload, alertas };
 }
 
 /* ══ CLIENTE API-SPORTS (mismo formato de respuesta en los 4 deportes) ═ */
@@ -439,7 +1007,7 @@ function summarize(rows, teamId) {
     else if (other.winner === true) res = "L";
     else if (gf > gc) res = "W";
     else if (gf < gc) res = "L";
-    return {
+    const row = {
       rival: other.name,
       score: f.goals.home + "-" + f.goals.away + (f.fixture.status.short === "PEN" ? " (pen)" : ""),
       loc: home ? "L" : "V",
@@ -448,6 +1016,10 @@ function summarize(rows, teamId) {
       competicion: (f.league && f.league.name) || "",
       gf, gc
     };
+    // Goles al descanso (mercado de goles del primer tiempo), si la API los trae.
+    const ht = f.score && f.score.halftime;
+    if (ht && Number.isFinite(ht.home) && Number.isFinite(ht.away)) row.h1 = { f: home ? ht.home : ht.away, c: home ? ht.away : ht.home };
+    return row;
   }));
 }
 
@@ -880,7 +1452,7 @@ function fdRow(m, teamId) {
   else if (sc.winner === "AWAY_TEAM") res = home ? "L" : "W";
   else if (sc.winner === "DRAW") res = "D";
   else res = gf > gc ? "W" : gf < gc ? "L" : "D";
-  return {
+  const row = {
     rival: other.name || other.shortName || "?",
     score: gh + "-" + ga + (sc.duration === "PENALTY_SHOOTOUT" ? " (pen)" : ""),
     loc: home ? "L" : "V",
@@ -889,6 +1461,10 @@ function fdRow(m, teamId) {
     competicion: (m.competition && m.competition.name) || "",
     gf, gc
   };
+  // Goles al descanso (para el mercado de goles del primer tiempo), si la API los trae.
+  const ht = sc.halfTime;
+  if (ht && Number.isFinite(ht.home) && Number.isFinite(ht.away)) row.h1 = { f: home ? ht.home : ht.away, c: home ? ht.away : ht.home };
+  return row;
 }
 
 const summarizeFd = (rows, teamId) => aggregate(rows.map(m => fdRow(m, teamId)));
@@ -907,28 +1483,63 @@ function oddsError(status, body) {
     hint = "Demasiadas consultas seguidas; espera unos segundos.";
   else if (status === 404 || code === "UNKNOWN_SPORT")
     hint = "No tiene cuotas de esta competición ahora (¿fuera de temporada?).";
+  else if (status === 422 || code === "INVALID_MARKET")
+    hint = "The Odds API no ofrece este mercado para este deporte o competición.";
   return new AppError("The Odds API " + status + (msg ? ": " + msg : "") + (hint ? " → " + hint : ""), 502);
 }
 
-// Todos los partidos próximos de una liga con sus cuotas 1X2 (1 crédito). Se guarda 5 minutos.
-function oddsBoard(sportKey) {
-  const regions = String(process.env.ODDS_REGIONS || "eu").replace(/[^a-z0-9,]/gi, "") || "eu";
-  return memo("odds:" + sportKey + ":" + regions, 5 * 60e3, async () => {
-    const url = new URL(ODDS_BASE + "/sports/" + sportKey + "/odds");
-    url.searchParams.set("apiKey", process.env.ODDS_API_KEY);
-    url.searchParams.set("regions", regions);
-    url.searchParams.set("markets", "h2h");
-    url.searchParams.set("oddsFormat", "decimal");
-    url.searchParams.set("dateFormat", "iso");
-    const res = await fetchWithTimeout(url.toString(), {}, 12000, "The Odds API");
-    const header = n => (res.headers && typeof res.headers.get === "function" ? res.headers.get(n) : null);
-    const body = await res.json().catch(() => null);
-    if (!res.ok) throw oddsError(res.status, body);
+// Regiones de casas de apuestas de The Odds API. Cada región pedida cuesta un crédito por mercado.
+const regionsFrom = (value, fallback) => String(value || fallback).replace(/[^a-z0-9,]/gi, "") || fallback;
+
+// Una consulta a The Odds API. Devuelve { body, remaining } (remaining = créditos que quedan este mes).
+async function oddsFetch(path, params, ms) {
+  const url = new URL(ODDS_BASE + path);
+  url.searchParams.set("apiKey", process.env.ODDS_API_KEY);
+  for (const [k, v] of Object.entries(params || {})) url.searchParams.set(k, String(v));
+  const res = await fetchWithTimeout(url.toString(), {}, ms, "The Odds API");
+  const header = n => (res.headers && typeof res.headers.get === "function" ? res.headers.get(n) : null);
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw oddsError(res.status, body);
+  const remaining = parseInt(header("x-requests-remaining"), 10);
+  return { body, remaining: Number.isFinite(remaining) ? remaining : null };
+}
+
+// Todos los partidos próximos de una liga con las cuotas de UN mercado destacado (h2h = ganador / 1X2,
+// totals = más/menos, spreads = hándicap). Cuesta 1 crédito por región. Se guarda 5 minutos.
+function oddsBoard(sportKey, marketKey = "h2h") {
+  const regions = regionsFrom(process.env.ODDS_REGIONS, "eu");
+  return memo("odds:" + sportKey + ":" + marketKey + ":" + regions, 5 * 60e3, async () => {
+    const { body, remaining } = await oddsFetch(
+      "/sports/" + sportKey + "/odds",
+      { regions, markets: marketKey, oddsFormat: "decimal", dateFormat: "iso" },
+      12000
+    );
     if (!Array.isArray(body)) throw new AppError("The Odds API devolvió una respuesta ilegible.", 502);
-    const remaining = parseInt(header("x-requests-remaining"), 10);
-    return { events: body, remaining: Number.isFinite(remaining) ? remaining : null };
+    return { events: body, remaining };
   });
 }
+
+// Lista de partidos próximos SIN cuotas. Esta consulta no gasta créditos. Se guarda 5 minutos.
+const oddsEvents = sportKey =>
+  memo("oddsev:" + sportKey, 5 * 60e3, async () => {
+    const { body } = await oddsFetch("/sports/" + sportKey + "/events", { dateFormat: "iso" }, 9000);
+    if (!Array.isArray(body)) throw new AppError("The Odds API devolvió una respuesta ilegible.", 502);
+    return body;
+  });
+
+// Cuotas de UN mercado de UN partido (los mercados adicionales y los de jugador solo se piden así).
+// Cuesta 1 crédito por región si el mercado trae datos; si no hay cuotas, no gasta nada. Se guarda 3 minutos.
+const oddsEventMarket = (sportKey, eventId, marketKey, regions) =>
+  memo("oddsmk:" + sportKey + ":" + eventId + ":" + marketKey + ":" + regions, 3 * 60e3, async () => {
+    const { body, remaining } = await oddsFetch(
+      "/sports/" + sportKey + "/events/" + encodeURIComponent(eventId) + "/odds",
+      { regions, markets: marketKey, oddsFormat: "decimal", dateFormat: "iso" },
+      10000
+    );
+    if (!body || typeof body !== "object" || Array.isArray(body))
+      throw new AppError("The Odds API devolvió una respuesta ilegible.", 502);
+    return { event: body, remaining };
+  });
 
 // El partido de The Odds API que corresponde al partido de football-data: mismos equipos
 // (en cualquier orden) y hora de inicio parecida. Los nombres de ambas APIs no son idénticos.
@@ -978,8 +1589,433 @@ function oddsFromEvent(ev, t1, t2) {
   return topBooks(found);
 }
 
+/* ── Cuotas de cualquier mercado ──────────────────────────────────────────
+   «side» dice cuál nombre de The Odds API es el local y cuál el visitante:
+   { s1: nombre → parecido con el local, s2: nombre → parecido con el visitante, min: parecido mínimo }.
+   Cada función de extracción devuelve las cuotas por casa y cuida que el partido y la línea sean los pedidos. */
+
+const priceOf = oc => {
+  const p = Number(oc && oc.price);
+  return Number.isFinite(p) && p > 1 ? p : null;
+};
+const pointOf = oc => {
+  const v = oc && oc.point;
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+const bookOf = bm => bm.title || bm.key;
+const marketOf = (bm, key) => (bm.markets || []).find(x => x && x.key === key) || null;
+const overUnder = name => {
+  const n = norm(name);
+  return n === "over" || n === "mas" ? "MAS" : n === "under" || n === "menos" ? "MENOS" : null;
+};
+
+// De dos nombres de equipo, cuál es el local y cuál el visitante (null si no se puede saber). Se asignan en
+// conjunto (la combinación que más se parece), porque en un derbi el nombre de uno puede contener al del otro.
+function assignPair(a, b, side) {
+  const straight = side.s1(a) + side.s2(b);
+  const swapped = side.s1(b) + side.s2(a);
+  if (straight === swapped) return null;
+  const [n1, n2] = straight > swapped ? [a, b] : [b, a];
+  if (side.s1(n1) < side.min || side.s2(n2) < side.min) return null;
+  return [n1, n2];
+}
+
+// La línea principal: la que ofrecen más casas con las dos opciones; si empatan, la más pareja (precios más cercanos).
+function mainPoint(byBook, a, b) {
+  const stat = new Map();
+  for (const pts of Object.values(byBook))
+    for (const [p, o] of Object.entries(pts)) {
+      if (!o[a] || (b && !o[b])) continue;
+      const s = stat.get(p) || { n: 0, gap: 0 };
+      s.n++;
+      s.gap += b ? Math.abs(o[a] - o[b]) : 0;
+      stat.set(p, s);
+    }
+  let best = null;
+  for (const [p, s] of stat) {
+    const c = { p: Number(p), n: s.n, gap: s.gap / s.n };
+    const better = !best || c.n > best.n ||
+      (c.n === best.n && (c.gap < best.gap - 1e-9 || (Math.abs(c.gap - best.gap) <= 1e-9 && c.p < best.p)));
+    if (better) best = c;
+  }
+  return best ? best.p : null;
+}
+
+// byBook = { casa: { línea: { opciónA: cuota, opciónB: cuota } } } → cuotas de la línea pedida (si existe) o de la principal.
+function pickLine(byBook, cols, wantLine, needBoth) {
+  const [a, b] = cols;
+  const has = o => !!o[a] && (!needBoth || !!o[b]);
+  const lines = new Set();
+  for (const pts of Object.values(byBook))
+    for (const [p, o] of Object.entries(pts)) if (has(o)) lines.add(Number(p));
+  if (!lines.size) return { cuotas: {}, linea: null, exact: true };
+  const principal = mainPoint(byBook, a, needBoth ? b : null);
+  const asked = wantLine !== null && wantLine !== undefined;
+  const exact = !asked || lines.has(wantLine);
+  const linea = asked && exact ? wantLine : principal;
+  const found = {};
+  for (const [book, pts] of Object.entries(byBook)) {
+    const o = pts[linea];
+    if (!o || !has(o)) continue;
+    found[book] = o[b] ? { [a]: o[a], [b]: o[b] } : { [a]: o[a] };
+  }
+  return { cuotas: topBooks(found), linea, exact, principal };
+}
+
+// Más / menos (totales de goles, córners, tarjetas, puntos, carreras…).
+function totalsFromEvent(ev, key, wantLine) {
+  const byBook = {};
+  for (const bm of ev.bookmakers || []) {
+    const mk = marketOf(bm, key);
+    if (!mk) continue;
+    const pts = {};
+    for (const oc of mk.outcomes || []) {
+      const price = priceOf(oc);
+      const point = pointOf(oc);
+      const col = overUnder(oc && oc.name);
+      if (price === null || point === null || !col) continue;
+      (pts[point] = pts[point] || {})[col] = price;
+    }
+    if (Object.keys(pts).length) byBook[bookOf(bm)] = pts;
+  }
+  return pickLine(byBook, ["MAS", "MENOS"], wantLine, true);
+}
+
+// Hándicap: la línea es la del LOCAL (-1.5 = el local da 1.5); el visitante tiene la contraria.
+function spreadsFromEvent(ev, key, side, wantLine) {
+  const byBook = {};
+  for (const bm of ev.bookmakers || []) {
+    const mk = marketOf(bm, key);
+    if (!mk) continue;
+    const outs = (mk.outcomes || []).filter(oc => oc && oc.name && priceOf(oc) !== null && pointOf(oc) !== null);
+    const names = [...new Set(outs.map(oc => oc.name))];
+    if (names.length !== 2) continue;
+    const pair = assignPair(names[0], names[1], side);
+    if (!pair) continue;
+    const pts = {};
+    for (const oc of outs) {
+      if (oc.name !== pair[0]) continue;
+      const p = pointOf(oc);
+      const other = outs.find(x => x.name === pair[1] && Math.abs(pointOf(x) + p) < 1e-9);
+      if (other) pts[p] = { "1": priceOf(oc), "2": priceOf(other) };
+    }
+    if (Object.keys(pts).length) byBook[bookOf(bm)] = pts;
+  }
+  return pickLine(byBook, ["1", "2"], wantLine, true);
+}
+
+// Ganador (2 opciones) o 1X2 (3 opciones): "1" es el local y "2" el visitante.
+function h2hFromEvent(ev, key, side) {
+  const found = {};
+  for (const bm of ev.bookmakers || []) {
+    const mk = marketOf(bm, key);
+    if (!mk) continue;
+    let draw = null;
+    const sides = [];
+    for (const oc of mk.outcomes || []) {
+      const price = priceOf(oc);
+      if (price === null) continue;
+      const nm = norm(oc.name);
+      if (nm === "draw" || nm === "empate" || nm === "tie") draw = price;
+      else sides.push({ name: oc.name, price });
+    }
+    if (sides.length !== 2) continue;
+    const pair = assignPair(sides[0].name, sides[1].name, side);
+    if (!pair) continue;
+    const price = n => sides.find(x => x.name === n).price;
+    const o = { "1": price(pair[0]), "2": price(pair[1]) };
+    if (draw !== null) o.X = draw;
+    found[bookOf(bm)] = o;
+  }
+  const books = Object.values(found);
+  const three = books.length > 0 && books.every(o => o.X);
+  if (!three) for (const o of books) delete o.X;
+  return { cuotas: topBooks(found), cols: three ? ["1", "X", "2"] : ["1", "2"] };
+}
+
+// Ambos equipos marcan: "Yes" / "No".
+function bttsFromEvent(ev, key) {
+  const found = {};
+  for (const bm of ev.bookmakers || []) {
+    const mk = marketOf(bm, key);
+    if (!mk) continue;
+    const o = {};
+    for (const oc of mk.outcomes || []) {
+      const price = priceOf(oc);
+      const nm = norm(oc && oc.name);
+      if (price === null) continue;
+      if (nm === "yes" || nm === "si") o.SI = price;
+      else if (nm === "no") o.NO = price;
+    }
+    if (o.SI && o.NO) found[bookOf(bm)] = o;
+  }
+  return { cuotas: topBooks(found) };
+}
+
+// "Arsenal or Draw" → "1X", "Draw or Chelsea" → "X2", "Arsenal or Chelsea" → "12" (también "1X", "X2", "12" tal cual).
+function dcKey(name, side) {
+  const raw = String(name || "");
+  const direct = norm(raw).toUpperCase().replace(/ /g, "");
+  if (direct === "1X" || direct === "X2" || direct === "12") return direct;
+  const parts = raw.split(/\s+or\s+|\s+o\s+|\s*\/\s*/i).map(s => s.trim()).filter(Boolean);
+  if (parts.length !== 2) return null;
+  let draw = false;
+  const teams = [];
+  for (const p of parts) {
+    const np = norm(p);
+    if (np === "draw" || np === "tie" || np === "empate" || np === "x") draw = true;
+    else teams.push(p);
+  }
+  const sideOf = p => {
+    const w = norm(p);
+    if (w === "home" || w === "local") return 1;
+    if (w === "away" || w === "visitante") return 2;
+    const a = side.s1(p);
+    const b = side.s2(p);
+    if (a >= side.min && a > b) return 1;
+    if (b >= side.min && b > a) return 2;
+    return 0;
+  };
+  if (draw && teams.length === 1) {
+    const s = sideOf(teams[0]);
+    return s === 1 ? "1X" : s === 2 ? "X2" : null;
+  }
+  if (!draw && teams.length === 2) {
+    const s = teams.map(sideOf).sort();
+    return s[0] === 1 && s[1] === 2 ? "12" : null;
+  }
+  return null;
+}
+
+function dcFromEvent(ev, key, side) {
+  const found = {};
+  for (const bm of ev.bookmakers || []) {
+    const mk = marketOf(bm, key);
+    if (!mk) continue;
+    const o = {};
+    for (const oc of mk.outcomes || []) {
+      const price = priceOf(oc);
+      const k = price === null ? null : dcKey(oc && oc.name, side);
+      if (k) o[k] = price;
+    }
+    if (o["1X"] && o["12"] && o["X2"]) found[bookOf(bm)] = o;
+  }
+  return { cuotas: topBooks(found) };
+}
+
+// Jugador: lo que escribió el usuario contra los nombres de The Odds API (sin tildes, sin Jr./III, con iniciales).
+const NAME_SUFFIX = new Set(["jr", "sr", "ii", "iii", "iv"]);
+const playerTokens = s => norm(s).split(" ").filter(w => w && !NAME_SUFFIX.has(w));
+
+function matchPlayer(query, names) {
+  const q = playerTokens(query);
+  if (!q.length) return { none: true };
+  const list = names.map(n => ({ n, t: playerTokens(n) }));
+  const exact = list.filter(x => x.t.join(" ") === q.join(" "));
+  if (exact.length === 1) return { name: exact[0].n };
+  const hits = list.filter(x =>
+    q.every(w => x.t.some(tok => tok === w || (w.length === 1 && tok.startsWith(w)) || (w.length >= 4 && tok.startsWith(w))))
+  );
+  if (hits.length === 1) return { name: hits[0].n };
+  if (hits.length > 1) return { ambiguous: hits.map(h => h.n).slice(0, 4) };
+  return { none: true };
+}
+
+// Props de jugador: cada resultado trae el nombre del jugador en "description", "Over"/"Under" en "name" y la línea en "point".
+function propFromEvent(ev, key, query, wantLine) {
+  const players = new Set();
+  for (const bm of ev.bookmakers || []) {
+    const mk = marketOf(bm, key);
+    if (!mk) continue;
+    for (const oc of mk.outcomes || []) if (oc && oc.description) players.add(String(oc.description));
+  }
+  if (!players.size) return { cuotas: {}, sinMercado: true };
+  const m = matchPlayer(query, [...players]);
+  if (!m.name) return { cuotas: {}, jugadores: [...players].slice(0, 6), ambiguos: m.ambiguous || null };
+  const byBook = {};
+  for (const bm of ev.bookmakers || []) {
+    const mk = marketOf(bm, key);
+    if (!mk) continue;
+    const pts = {};
+    for (const oc of mk.outcomes || []) {
+      if (!oc || String(oc.description) !== m.name) continue;
+      const price = priceOf(oc);
+      const point = pointOf(oc);
+      const col = overUnder(oc.name);
+      if (price === null || point === null || !col) continue;
+      (pts[point] = pts[point] || {})[col] = price;
+    }
+    if (Object.keys(pts).length) byBook[bookOf(bm)] = pts;
+  }
+  const r = pickLine(byBook, ["MAS", "MENOS"], wantLine, false);
+  const two = Object.values(r.cuotas).some(o => o.MENOS);
+  return { ...r, jugador: m.name, cols: two ? ["MAS", "MENOS"] : ["MAS"] };
+}
+
+// Si las cuotas se demoran, el análisis sigue sin ellas (así no se agota el tiempo de la función).
+function withDeadline(promise, ms, fallback) {
+  let timer;
+  const late = new Promise(resolve => { timer = setTimeout(() => resolve(fallback), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+// Probabilidad implícita media de cada opción SIN el margen de la casa (1/cuota ajustada para que sume 100), en %.
+function impliedProbs(cuotas, cols) {
+  if (!cols || cols.length < 2) return null;
+  const acc = {};
+  let n = 0;
+  for (const o of Object.values(cuotas || {})) {
+    if (!cols.every(c => o[c] > 1)) continue;
+    const inv = cols.map(c => 1 / o[c]);
+    const tot = inv.reduce((a, b) => a + b, 0);
+    cols.forEach((c, i) => { acc[c] = (acc[c] || 0) + inv[i] / tot; });
+    n++;
+  }
+  if (!n) return null;
+  return Object.fromEntries(cols.map(c => [c, Math.round((acc[c] / n) * 1000) / 10]));
+}
+
+// De un 1X2 (en %) a las tres dobles oportunidades, con su cuota justa. Es una REFERENCIA, no una cuota de una casa.
+function dcFrom3way(p) {
+  if (!p || !(p["1"] >= 0) || !(p.X >= 0) || !(p["2"] >= 0)) return null;
+  const prob = { "1X": p["1"] + p.X, "12": p["1"] + p["2"], "X2": p.X + p["2"] };
+  const out = {};
+  for (const [k, v] of Object.entries(prob)) {
+    const pct = Math.round(v * 10) / 10;
+    out[k] = { probabilidad_pct: pct, cuota_justa: pct > 0 ? Math.round((100 / pct) * 100) / 100 : null };
+  }
+  return out;
+}
+
+// Cuotas del mercado elegido para un partido. Nunca lanza error: si no hay cuotas, el análisis sigue sin ellas y se dice por qué.
+//   ctx = { sportKey, matchEvent(eventos) → evento, side, line, player }
+// Gasto de créditos: un mercado destacado = 1 crédito por región (y se comparte con todos los partidos de esa liga durante
+// 5 minutos); un mercado adicional o de jugador = 1 crédito por región SOLO si The Odds API trae datos (la lista de
+// partidos no gasta nada).
+async function marketOdds(mk, ctx) {
+  const out = { cuotas: {}, cols: null, labels: null, linea: null, jugador: null, mercado: null, avisos: [], notas: [] };
+  const o = mk.odds;
+  if (!o) {
+    out.avisos.push("Sin cuotas: " + (mk.noOdds || "The Odds API no ofrece este mercado") + ". El análisis sigue sin cuotas.");
+    return out;
+  }
+  if (!process.env.ODDS_API_KEY) {
+    out.avisos.push("Sin cuotas: falta la variable ODDS_API_KEY en Vercel (se saca gratis en the-odds-api.com).");
+    return out;
+  }
+  if (!ctx.sportKey) {
+    out.avisos.push("Sin cuotas: The Odds API no cubre la competición de este partido.");
+    return out;
+  }
+  const regions = o.src === "event"
+    ? (o.props ? regionsFrom(process.env.ODDS_PROPS_REGIONS, "us") : regionsFrom(process.env.ODDS_REGIONS, "eu"))
+    : null;
+
+  const fetchEvent = async () => {
+    if (o.src === "board") {
+      const board = await oddsBoard(ctx.sportKey, o.key);
+      return { ev: ctx.matchEvent(board.events), remaining: board.remaining };
+    }
+    const hit = ctx.matchEvent(await oddsEvents(ctx.sportKey));
+    if (!hit || hit.id === null || hit.id === undefined) return { ev: null, remaining: null };
+    const full = await oddsEventMarket(ctx.sportKey, hit.id, o.key, regions);
+    return { ev: full.event, remaining: full.remaining };
+  };
+
+  let got;
+  try {
+    got = await withDeadline(fetchEvent(), 16000, "timeout");
+  } catch (e) {
+    out.avisos.push("Sin cuotas de este mercado. " + redactSecrets(e && e.message));
+    return out;
+  }
+  if (got === "timeout") {
+    out.avisos.push("The Odds API tardó demasiado en responder: el análisis sigue sin cuotas. Intenta de nuevo en un momento.");
+    return out;
+  }
+  if (!got.ev) {
+    out.avisos.push("The Odds API aún no publica cuotas para este partido (suelen aparecer pocos días antes).");
+    return out;
+  }
+
+  let r;
+  if (mk.kind === "total") r = totalsFromEvent(got.ev, o.key, ctx.line);
+  else if (mk.kind === "handicap") r = spreadsFromEvent(got.ev, o.key, ctx.side, ctx.line);
+  else if (mk.kind === "btts") r = bttsFromEvent(got.ev, o.key);
+  else if (mk.kind === "dc") r = mk.ref3 ? h2hFromEvent(got.ev, o.key, ctx.side) : dcFromEvent(got.ev, o.key, ctx.side);
+  else if (mk.kind === "prop") r = propFromEvent(got.ev, o.key, ctx.player, ctx.line);
+  else r = h2hFromEvent(got.ev, o.key, ctx.side);
+
+  const where = regions ? " (se buscó en las casas de la región «" + regions + "»; se cambia con " + (o.props ? "ODDS_PROPS_REGIONS" : "ODDS_REGIONS") + ")" : "";
+  if (got.remaining !== null && got.remaining <= 50)
+    out.notas.push("Te quedan " + got.remaining + " créditos de The Odds API este mes (500 gratis; se renuevan el día 1).");
+
+  if (r.sinMercado) {
+    out.avisos.push("The Odds API no tiene cuotas de «" + mk.label + "» para este partido" + where + ".");
+    return out;
+  }
+  if (mk.kind === "prop" && !r.jugador) {
+    out.avisos.push(
+      r.ambiguos
+        ? "«" + ctx.player + "» puede ser " + r.ambiguos.join(" o ") + ". Escribe el nombre completo del jugador para ver sus cuotas."
+        : "No hay cuotas de «" + ctx.player + "» en este partido. Jugadores con cuotas: " + (r.jugadores || []).join(", ") + ". Revisa cómo escribiste el nombre."
+    );
+    return out;
+  }
+  if (!Object.keys(r.cuotas).length) {
+    out.avisos.push("The Odds API aún no tiene cuotas de «" + mk.label + "» para este partido" + where + ".");
+    return out;
+  }
+  if (r.exact === false) {
+    out.avisos.push(
+      "Las casas de The Odds API no ofrecen la línea " + signed(ctx.line) + " (la principal es " + signed(r.principal) + "): no muestro cuotas " +
+      "para no mezclar líneas. Deja la línea vacía para analizar con la principal."
+    );
+    return out;
+  }
+
+  out.cuotas = r.cuotas;
+  out.linea = r.linea !== undefined ? r.linea : null;
+  out.jugador = r.jugador || null;
+  if (mk.kind === "total" || mk.kind === "prop") {
+    out.cols = r.cols || OU;
+    out.labels = { MAS: "Más " + out.linea, MENOS: "Menos " + out.linea };
+    out.mercado = mk.label + (out.jugador ? " · " + out.jugador : "") + " · línea " + out.linea;
+  } else if (mk.kind === "handicap") {
+    out.cols = ["1", "2"];
+    out.labels = { "1": "Local " + signed(out.linea), "2": "Visitante " + signed(-out.linea) };
+    out.mercado = mk.label + " · local " + signed(out.linea) + " / visitante " + signed(-out.linea);
+  } else if (mk.kind === "btts") {
+    out.cols = ["SI", "NO"];
+    out.labels = { SI: "Sí", NO: "No" };
+    out.mercado = mk.label;
+  } else if (mk.kind === "dc") {
+    out.cols = mk.ref3 ? r.cols || ["1", "X", "2"] : ["1X", "12", "X2"];
+    out.mercado = mk.ref3 ? "Resultado 1X2 a 60 minutos (base para calcular la doble oportunidad; no es una cuota de doble oportunidad)" : mk.label;
+  } else {
+    out.cols = r.cols || mk.cols;
+    out.mercado = mk.label;
+  }
+  return out;
+}
+
+// El mercado de siempre (ganador / 1X2): lo resuelve el código propio de cada deporte. Los demás van por marketOdds.
+const isBaseMarket = mk => !mk || (!!mk.odds && mk.odds.src === "board" && mk.odds.key === "h2h");
+
 // Nunca lanza error: si no hay cuotas, el análisis sigue sin ellas y se explica por qué.
-async function fdOdds(fixture, t1, t2) {
+async function fdOdds(fixture, t1, t2, mkc) {
+  if (mkc && !isBaseMarket(mkc.mk)) {
+    const comp = FD_COMPETITIONS.find(c => c.code === (fixture.competition && fixture.competition.code));
+    return marketOdds(mkc.mk, {
+      sportKey: comp ? comp.odds : null,
+      matchEvent: evs => findOddsEvent(evs, fixture, t1, t2),
+      side: { s1: n => teamSim(t1, n), s2: n => teamSim(t2, n), min: 50 },
+      line: mkc.line,
+      player: mkc.player
+    });
+  }
   const out = { cuotas: {}, avisos: [], notas: [] };
   if (!process.env.ODDS_API_KEY) {
     out.avisos.push("Sin cuotas: falta la variable ODDS_API_KEY en Vercel (se saca gratis en the-odds-api.com).");
@@ -1014,7 +2050,7 @@ async function fdOdds(fixture, t1, t2) {
 
 /* ── Todo junto (misma forma de respuesta que loadFootball) ──────────── */
 
-async function loadFootballFD(cfg, { team1, team2, league }) {
+async function loadFootballFD(cfg, { team1, team2, league, mkc }) {
   const now = new Date();
   const nowMs = now.getTime();
 
@@ -1069,6 +2105,7 @@ async function loadFootballFD(cfg, { team1, team2, league }) {
   /* 3. Próximo partido y cuotas (opcionales: si faltan, se avisa) */
   const fixture = fdUpcoming([...h1.matches, ...h2.matches], t1.id, t2.id, nowMs);
   let cuotas = {};
+  let odds = null; // lo que devolvió fdOdds (columnas, línea, jugador…)
   const notas = [];
   if (!fixture) {
     avisos.push(
@@ -1085,17 +2122,23 @@ async function loadFootballFD(cfg, { team1, team2, league }) {
         " como visitante en este partido; se ordenaron así para que las cuotas 1 / X / 2 coincidan."
       );
     }
-    const od = await fdOdds(fixture, t1, t2);
+    const od = await fdOdds(fixture, t1, t2, mkc);
     cuotas = od.cuotas;
+    odds = od;
     avisos.push(...od.avisos);
     notas.push(...od.notas);
   }
 
   const comp = fixture && fixture.competition;
+  const other = !!mkc && !isBaseMarket(mkc.mk); // un mercado distinto al 1X2
   return {
     t1, t2, s1, s2, avisos, notas, prediccion: null, cuotas, planLimited: false,
-    cols: ["1", "X", "2"],
-    mercadoCuotas: "Resultado 1X2",
+    marketAware: true,
+    cols: other ? (odds && odds.cols) || mkc.mk.cols : ["1", "X", "2"],
+    mercadoCuotas: other ? (odds && odds.mercado) || null : "Resultado 1X2",
+    labels: (odds && odds.labels) || null,
+    linea: odds && odds.linea !== undefined ? odds.linea : null,
+    jugador: (odds && odds.jugador) || null,
     when: fixture ? localDateTime(fixture.utcDate) : { fecha: null, hora: null },
     estadio: (fixture && fixture.venue) || null,
     competicion: (comp && comp.name) || null,
@@ -1144,6 +2187,28 @@ function normGame(r) {
   const sa = scoreOf(r.scores && r.scores.away);
   const done = FINISHED_OTHER.has(short) || (/finish|after (over)?time|after penalt/i.test(long) && !/not /i.test(long));
   const ts = typeof r.timestamp === "number" ? r.timestamp * 1000 : Date.parse(r.date);
+  // Baloncesto: puntos de la primera mitad (cuartos 1 y 2).
+  let h1 = null;
+  const qa = r.scores && r.scores.home;
+  const qb = r.scores && r.scores.away;
+  if (qa && qb && typeof qa === "object" && typeof qb === "object") {
+    const v = [num(qa.quarter_1), num(qa.quarter_2), num(qb.quarter_1), num(qb.quarter_2)];
+    if (v.every(x => x !== null) && v[0] + v[1] > 0 && v[2] + v[3] > 0) h1 = { home: v[0] + v[1], away: v[2] + v[3] };
+  }
+  // Hockey: marcador a los 60 minutos (suma de los tres períodos, sin prórroga ni penales).
+  let reg = null;
+  if (r.periods && typeof r.periods === "object") {
+    let hh = 0;
+    let aa = 0;
+    let ok = true;
+    for (const k of ["first", "second", "third"]) {
+      const m = typeof r.periods[k] === "string" && r.periods[k].match(/^\s*(\d+)\s*-\s*(\d+)\s*$/);
+      if (!m) { ok = false; break; }
+      hh += parseInt(m[1], 10);
+      aa += parseInt(m[2], 10);
+    }
+    if (ok) reg = [hh, aa];
+  }
   return {
     id: r.id,
     ts: Number.isFinite(ts) ? ts : null,
@@ -1151,6 +2216,8 @@ function normGame(r) {
     upcoming: short === "NS",
     ot: short === "AOT" || /after (over)?time/i.test(long),
     so: short === "AP" || /after penalt/i.test(long),
+    regEnd: short === "FT", // terminó en tiempo reglamentario
+    h1, reg,
     home: r.teams.home,
     away: r.teams.away,
     sh, sa,
@@ -1202,7 +2269,7 @@ function summarizeGames(cfg, games, teamId) {
       const tbOther = home ? g.tb[1] : g.tb[0];
       res = tbMe > tbOther ? "W" : "L";
     }
-    return {
+    const row = {
       rival: other.name,
       score: g.sh + "-" + g.sa + (g.so ? " (SO)" : g.ot ? " (OT)" : ""),
       loc: home ? "L" : "V",
@@ -1211,6 +2278,16 @@ function summarizeGames(cfg, games, teamId) {
       competicion: g.liga,
       gf, gc
     };
+    if (g.h1 && cfg.key === "baloncesto") row.h1 = { f: home ? g.h1.home : g.h1.away, c: home ? g.h1.away : g.h1.home };
+    if (cfg.key === "hockey") {
+      // Resultado a los 60 minutos (para la doble oportunidad): un partido que llega a prórroga o penales cuenta como empate.
+      let r3 = null;
+      if (g.reg) r3 = g.reg[0] === g.reg[1] ? "D" : (home ? g.reg[0] > g.reg[1] : g.reg[1] > g.reg[0]) ? "W" : "L";
+      else if (g.ot || g.so) r3 = "D";
+      else if (g.regEnd) r3 = res;
+      if (r3) row.reg3 = r3;
+    }
+    return row;
   }));
 }
 
@@ -1569,12 +2646,12 @@ function editDistance(a, b, max) {
 // El equipo de la NBA que escribió el usuario: nombre completo, apodo ("Lakers"), siglas ("LAL"), apodos
 // de la calle ("Sixers"), ciudad en español ("Nueva York Knicks") o con una letra mal escrita ("Lakres").
 // Devuelve null si no hay ninguno; si la ciudad sola puede ser dos equipos ("Los Angeles"), lanza un error.
-function pickNbaTeam(teams, input) {
+function pickNbaTeam(teams, input, alias = NBA_ALIAS, esCities = NBA_ES) {
   let q = " " + norm(input) + " ";
-  for (const [from, to] of NBA_ES) q = q.split(" " + from + " ").join(" " + to + " ");
+  for (const [from, to] of esCities) q = q.split(" " + from + " ").join(" " + to + " ");
   q = norm(q);
   if (!q) return null;
-  q = NBA_ALIAS[q] || (q === "la" ? "los angeles" : q);
+  q = alias[q] || (q === "la" ? "los angeles" : q);
   const cityOf = t => { const c = norm(t.city); return c === "la" ? "los angeles" : c; }; // los Clippers figuran como "LA"
   const scored = teams
     .map(t => {
@@ -1684,6 +2761,12 @@ function bdlGame(r) {
     if (e !== null) { ts = e; exact = true; }
   }
   if (ts === null) ts = Date.parse(date + "T23:59:00Z"); // sin hora: se toma el final de ese día
+  // Puntos de la primera mitad (cuartos 1 y 2), si la API los trae y tienen sentido (no vacíos ni mayores que el marcador final).
+  const q = k => (r[k] === null || r[k] === undefined || r[k] === "" ? null : Number.isFinite(Number(r[k])) ? Number(r[k]) : null);
+  const [hq1, hq2, vq1, vq2] = [q("home_q1"), q("home_q2"), q("visitor_q1"), q("visitor_q2")];
+  let h1 = null;
+  if ([hq1, hq2, vq1, vq2].every(v => v !== null) && hq1 + hq2 > 0 && vq1 + vq2 > 0 && hq1 + hq2 <= hs && vq1 + vq2 <= vs)
+    h1 = { home: hq1 + hq2, away: vq1 + vq2 };
   return {
     id: r.id, date, ts, exact, finished, upcoming,
     ot: Number(r.period) > 4,
@@ -1691,7 +2774,7 @@ function bdlGame(r) {
     cup: !!r.ist_stage,
     home: { id: r.home_team.id, name: r.home_team.full_name || r.home_team.name || "?" },
     away: { id: r.visitor_team.id, name: r.visitor_team.full_name || r.visitor_team.name || "?" },
-    hs, vs
+    hs, vs, h1
   };
 }
 
@@ -1720,7 +2803,7 @@ function nbaRow(g, teamId) {
   const home = g.home.id === teamId;
   const gf = home ? g.hs : g.vs;
   const gc = home ? g.vs : g.hs;
-  return {
+  const row = {
     rival: (home ? g.away : g.home).name,
     score: g.hs + "-" + g.vs + (g.ot ? " (OT)" : ""),
     loc: home ? "L" : "V",
@@ -1729,6 +2812,8 @@ function nbaRow(g, teamId) {
     competicion: g.postseason ? "NBA (playoffs)" : g.cup ? "NBA Cup" : "NBA",
     gf, gc
   };
+  if (g.h1) row.h1 = { f: home ? g.h1.home : g.h1.away, c: home ? g.h1.away : g.h1.home }; // primera mitad
+  return row;
 }
 
 // Próximo partido programado entre los dos equipos (el más cercano).
@@ -1802,7 +2887,8 @@ function nbaOddsFromEvent(ev, t1, t2) {
 }
 
 // Nunca lanza error: si no hay cuotas, el análisis sigue sin ellas y se explica por qué.
-async function nbaOdds(next, t1, t2, nowMs) {
+// (también sirve para la NHL y la MLB: solo cambia la clave del deporte de The Odds API)
+async function nbaOdds(next, t1, t2, nowMs, mkc, sportKey = NBA_ODDS_KEY) {
   const out = { cuotas: {}, avisos: [], notas: [] };
   if (!process.env.ODDS_API_KEY) {
     out.avisos.push("Sin cuotas: falta la variable ODDS_API_KEY en Vercel (se saca gratis en the-odds-api.com).");
@@ -1813,9 +2899,17 @@ async function nbaOdds(next, t1, t2, nowMs) {
     out.avisos.push("El partido es dentro de " + Math.ceil(dias) + " días: las casas publican las cuotas solo unos días antes.");
     return out;
   }
+  if (mkc && !isBaseMarket(mkc.mk))
+    return marketOdds(mkc.mk, {
+      sportKey,
+      matchEvent: evs => findNbaOddsEvent(evs, next, t1, t2),
+      side: { s1: n => (nickHit(t1, n) ? 100 : 0), s2: n => (nickHit(t2, n) ? 100 : 0), min: 50 },
+      line: mkc.line,
+      player: mkc.player
+    });
   let board;
   try {
-    board = await oddsBoard(NBA_ODDS_KEY);
+    board = await oddsBoard(sportKey);
   } catch (e) {
     out.avisos.push("Sin cuotas. " + redactSecrets(e && e.message));
     return out;
@@ -1841,7 +2935,7 @@ const NBA_NOTE =
 
 /* ── Todo junto (misma forma de respuesta que loadFootballFD) ────────── */
 
-async function loadNbaFree(cfg, { team1, team2 }) {
+async function loadNbaFree(cfg, { team1, team2, mkc }) {
   const nowMs = Date.now();
 
   /* 1. Equipos */
@@ -1874,6 +2968,7 @@ async function loadNbaFree(cfg, { team1, team2 }) {
   /* 3. Próximo partido y cuotas (opcionales: si faltan, se avisa) */
   const next = nbaUpcoming(all, t1.id, t2.id, nowMs);
   let cuotas = {};
+  let odds = null; // lo que devolvió nbaOdds (columnas, línea, jugador…)
   const notas = [];
   if (!next) {
     avisos.push(
@@ -1891,8 +2986,9 @@ async function loadNbaFree(cfg, { team1, team2 }) {
         " como visitante en este partido; se ordenaron así para que las cuotas 1 / 2 coincidan."
       );
     }
-    const od = await nbaOdds(next, t1, t2, nowMs);
+    const od = await nbaOdds(next, t1, t2, nowMs, mkc);
     cuotas = od.cuotas;
+    odds = od;
     avisos.push(...od.avisos);
     notas.push(...od.notas);
   }
@@ -1904,10 +3000,15 @@ async function loadNbaFree(cfg, { team1, team2 }) {
 
   const ref = next ? next.date : today;
   const comp = next && next.postseason ? "NBA (playoffs)" : next && next.cup ? "NBA Cup" : "NBA";
+  const other = !!mkc && !isBaseMarket(mkc.mk); // un mercado distinto al ganador del partido
   return {
     t1, t2, s1, s2, avisos, notas, prediccion: null, cuotas, planLimited: false,
-    cols: ["1", "2"],
-    mercadoCuotas: "Ganador del partido (local / visitante)",
+    marketAware: true,
+    cols: other ? (odds && odds.cols) || mkc.mk.cols : ["1", "2"],
+    mercadoCuotas: other ? (odds && odds.mercado) || null : "Ganador del partido (local / visitante)",
+    labels: (odds && odds.labels) || null,
+    linea: odds && odds.linea !== undefined ? odds.linea : null,
+    jugador: (odds && odds.jugador) || null,
     when: !next ? { fecha: null, hora: null } : next.exact ? localDateTime(new Date(next.ts).toISOString()) : { fecha: next.date, hora: null },
     estadio: null,
     competicion: comp,
@@ -1920,6 +3021,460 @@ async function loadNbaFree(cfg, { team1, team2 }) {
         visitante: nbaRest(all, g2[0], t2.id, ref, !!next)
       }
     }
+  };
+}
+
+/* ══ HOCKEY (NHL) Y BÉISBOL (MLB) GRATIS ═══════════════════════════════════════
+   Las dos ligas publican calendarios y marcadores en APIs abiertas que NO piden clave:
+     • NHL → api-web.nhle.com (calendario completo de cada equipo en la temporada)
+     • MLB → statsapi.mlb.com (calendario por fechas, con los lanzadores abridores probables)
+   Los 32 equipos de la NHL y los 30 de la MLB están escritos aquí para no gastar otra consulta en buscarlos.
+   Las cuotas salen de The Odds API, igual que en la NBA. Son APIs sin documentación oficial (y de uso personal, no
+   comercial): si cambiaran su formato o bloquearan al servidor, el bot lo dice con un mensaje claro y, si hay una
+   clave de API-Sports, prueba ahí.                                                                                  */
+
+const NHL_BASE = "https://api-web.nhle.com/v1";
+const MLB_BASE = "https://statsapi.mlb.com/api/v1";
+const NHL_ODDS_KEY = "icehockey_nhl";
+const MLB_ODDS_KEY = "baseball_mlb";
+const MLB_DAYS_BACK = 40;
+const MLB_DAYS_AHEAD = 14;
+const STALE_DAYS = 21; // si el último partido terminado es más viejo que esto, la «forma reciente» ya no lo es (receso o fuera de temporada)
+
+// [código, ciudad, apodo]
+const NHL_TEAMS = [
+  ["ANA", "Anaheim", "Ducks"], ["BOS", "Boston", "Bruins"], ["BUF", "Buffalo", "Sabres"], ["CGY", "Calgary", "Flames"],
+  ["CAR", "Carolina", "Hurricanes"], ["CHI", "Chicago", "Blackhawks"], ["COL", "Colorado", "Avalanche"],
+  ["CBJ", "Columbus", "Blue Jackets"], ["DAL", "Dallas", "Stars"], ["DET", "Detroit", "Red Wings"],
+  ["EDM", "Edmonton", "Oilers"], ["FLA", "Florida", "Panthers"], ["LAK", "Los Angeles", "Kings"],
+  ["MIN", "Minnesota", "Wild"], ["MTL", "Montréal", "Canadiens"], ["NSH", "Nashville", "Predators"],
+  ["NJD", "New Jersey", "Devils"], ["NYI", "New York", "Islanders"], ["NYR", "New York", "Rangers"],
+  ["OTT", "Ottawa", "Senators"], ["PHI", "Philadelphia", "Flyers"], ["PIT", "Pittsburgh", "Penguins"],
+  ["SEA", "Seattle", "Kraken"], ["SJS", "San Jose", "Sharks"], ["STL", "St. Louis", "Blues"],
+  ["TBL", "Tampa Bay", "Lightning"], ["TOR", "Toronto", "Maple Leafs"], ["UTA", "Utah", "Mammoth"],
+  ["VAN", "Vancouver", "Canucks"], ["VGK", "Vegas", "Golden Knights"], ["WSH", "Washington", "Capitals"],
+  ["WPG", "Winnipeg", "Jets"]
+].map(([tla, city, nick]) => ({
+  id: tla, tla, city, shortName: nick, name: city + " " + nick,
+  logo: "https://assets.nhle.com/logos/nhl/svg/" + tla + "_light.svg", country: null
+}));
+
+// [id de la MLB, siglas, ciudad, apodo]
+const MLB_TEAMS = [
+  [108, "LAA", "Los Angeles", "Angels"], [109, "AZ", "Arizona", "Diamondbacks"], [110, "BAL", "Baltimore", "Orioles"],
+  [111, "BOS", "Boston", "Red Sox"], [112, "CHC", "Chicago", "Cubs"], [113, "CIN", "Cincinnati", "Reds"],
+  [114, "CLE", "Cleveland", "Guardians"], [115, "COL", "Colorado", "Rockies"], [116, "DET", "Detroit", "Tigers"],
+  [117, "HOU", "Houston", "Astros"], [118, "KC", "Kansas City", "Royals"], [119, "LAD", "Los Angeles", "Dodgers"],
+  [120, "WSH", "Washington", "Nationals"], [121, "NYM", "New York", "Mets"], [133, "ATH", "", "Athletics"],
+  [134, "PIT", "Pittsburgh", "Pirates"], [135, "SD", "San Diego", "Padres"], [136, "SEA", "Seattle", "Mariners"],
+  [137, "SF", "San Francisco", "Giants"], [138, "STL", "St. Louis", "Cardinals"], [139, "TB", "Tampa Bay", "Rays"],
+  [140, "TEX", "Texas", "Rangers"], [141, "TOR", "Toronto", "Blue Jays"], [142, "MIN", "Minnesota", "Twins"],
+  [143, "PHI", "Philadelphia", "Phillies"], [144, "ATL", "Atlanta", "Braves"], [145, "CWS", "Chicago", "White Sox"],
+  [146, "MIA", "Miami", "Marlins"], [147, "NYY", "New York", "Yankees"], [158, "MIL", "Milwaukee", "Brewers"]
+].map(([id, tla, city, nick]) => ({
+  id, tla, city, shortName: nick, name: city ? city + " " + nick : nick,
+  logo: "https://www.mlbstatic.com/team-logos/" + id + ".svg", country: null
+}));
+
+// Cómo se suele escribir → apodo oficial (todo en minúsculas y sin tildes). Solo vale si es lo ÚNICO que se escribió.
+const NHL_ALIAS = {
+  leafs: "maple leafs", habs: "canadiens", caps: "capitals", capitales: "capitals", pens: "penguins", pinguinos: "penguins",
+  bolts: "lightning", relampagos: "lightning", tampa: "lightning", tb: "lightning", isles: "islanders", nucks: "canucks",
+  preds: "predators", avs: "avalanche", jackets: "blue jackets", wings: "red wings", knights: "golden knights",
+  canes: "hurricanes", sens: "senators", hawks: "blackhawks", nj: "devils", sj: "sharks",
+  "utah hockey club": "mammoth", "utah hc": "mammoth", "las vegas": "golden knights", "vegas": "golden knights"
+};
+const MLB_ALIAS = {
+  yanks: "yankees", yanquis: "yankees", "medias rojas": "red sox", redsox: "red sox", "medias blancas": "white sox",
+  whitesox: "white sox", cachorros: "cubs", cubbies: "cubs", azulejos: "blue jays", jays: "blue jays", bluejays: "blue jays",
+  marineros: "mariners", piratas: "pirates", bucs: "pirates", rojos: "reds", tigres: "tigers", cerveceros: "brewers",
+  gigantes: "giants", cardenales: "cardinals", cards: "cardinals", bravos: "braves", filis: "phillies", phils: "phillies",
+  nacionales: "nationals", nats: "nationals", rayos: "rays", tampa: "rays", reales: "royals", kansas: "royals",
+  mellizos: "twins", guardianes: "guardians", angelinos: "angels", halos: "angels", stros: "astros",
+  dbacks: "diamondbacks", "d backs": "diamondbacks", snakes: "diamondbacks", ari: "diamondbacks",
+  as: "athletics", "a s": "athletics", atleticos: "athletics", oakland: "athletics", sacramento: "athletics",
+  "west sacramento": "athletics", "o s": "orioles", birds: "orioles", rocosas: "rockies", marlines: "marlins", serpientes: "diamondbacks"
+};
+// Ciudades que en español o con siglas se escriben distinto.
+const LEAGUE_ES = [
+  ["nueva york", "new york"], ["ny", "new york"], ["nyc", "new york"], ["san luis", "st louis"], ["saint louis", "st louis"]
+];
+
+/* ── Clientes (las dos APIs son públicas: sin clave) ─────────────────── */
+
+function leagueApiError(label, status) {
+  let hint = "";
+  if (status === 403) hint = "no dejó pasar la consulta desde el servidor";
+  else if (status === 404) hint = "no tiene ese dato";
+  else if (status === 429) hint = "recibió demasiadas consultas: espera un minuto y reintenta";
+  else if (status >= 500) hint = "está con fallas: reintenta en unos minutos";
+  const err = new AppError(label + " respondió con el error " + status + (hint ? " (" + hint + ")" : "") + ".", 502);
+  err.apiStatus = status;
+  return err;
+}
+
+async function leagueApi(label, url) {
+  const get = ms => fetchWithTimeout(url, { headers: { Accept: "application/json" } }, ms, label);
+  let res;
+  try {
+    res = await get(9000);
+  } catch (e) {
+    // Una sola repetición si la consulta se quedó colgada.
+    if (!(e && e.timedOut)) throw e;
+    res = await get(7000);
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw leagueApiError(label, res.status);
+  if (!body || typeof body !== "object") throw new AppError(label + " devolvió una respuesta ilegible.", 502);
+  return body;
+}
+
+const nhlApi = path => leagueApi("NHL (api-web.nhle.com)", NHL_BASE + path);
+function mlbApi(path, params) {
+  const url = new URL(MLB_BASE + path);
+  for (const [k, v] of Object.entries(params || {})) url.searchParams.set(k, String(v));
+  return leagueApi("MLB (statsapi.mlb.com)", url.toString());
+}
+
+// Textos que la NHL manda como { default: "Toronto" } (a veces con otros idiomas) o como texto simple.
+const apiText = v => (typeof v === "string" ? v : v && typeof v === "object" ? String(v.default || v.en || "") : "");
+
+function wantsNhl(leagueText) {
+  const t = norm(leagueText);
+  return !t || /\bnhl\b|national hockey/.test(t);
+}
+function wantsMlb(leagueText) {
+  const t = norm(leagueText);
+  if (!t) return true;
+  if (/\b(milb|minor|triple a|aaa|double a)\b/.test(t)) return false;
+  return /\bmlb\b|major league baseball|grandes ligas/.test(t);
+}
+
+/* ── NHL: partidos ─────────────────────────────────────────────────────── */
+
+const NHL_BY_TLA = new Map(NHL_TEAMS.map(t => [t.tla, t]));
+
+function nhlSide(t) {
+  const tla = String((t && t.abbrev) || "").toUpperCase();
+  if (!tla) return null;
+  const known = NHL_BY_TLA.get(tla);
+  const name = known
+    ? known.name
+    : [apiText(t.placeName) || apiText(t.city), apiText(t.commonName) || apiText(t.name)].filter(Boolean).join(" ") || tla;
+  return { id: tla, name };
+}
+
+// gameState: FUT / PRE = por jugar; LIVE / CRIT = en juego; OFF / FINAL = terminado. gameType: 1 pretemporada, 2 temporada, 3 playoffs.
+function nhlGame(r) {
+  if (!r || r.id == null || !r.homeTeam || !r.awayTeam) return null;
+  const home = nhlSide(r.homeTeam);
+  const away = nhlSide(r.awayTeam);
+  if (!home || !away) return null;
+  const state = String(r.gameState || "").toUpperCase();
+  const sched = String(r.gameScheduleState || "OK").toUpperCase(); // OK, PPD (pospuesto), CNCL…
+  const hs = num(r.homeTeam.score);
+  const vs = num(r.awayTeam.score);
+  const finished = (state === "OFF" || state === "FINAL") && hs !== null && vs !== null && hs !== vs;
+  const upcoming = (state === "FUT" || state === "PRE") && sched === "OK";
+  const startMs = Date.parse(r.startTimeUTC);
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(String(r.gameDate || "")) ? r.gameDate : Number.isFinite(startMs) ? etDate(startMs) : null;
+  if (!date) return null;
+  const exact = Number.isFinite(startMs);
+  const last = String(
+    (r.gameOutcome && r.gameOutcome.lastPeriodType) || (r.periodDescriptor && r.periodDescriptor.periodType) || ""
+  ).toUpperCase(); // REG = tiempo reglamentario, OT = prórroga, SO = penales
+  return {
+    id: Number(r.id), date, ts: exact ? startMs : Date.parse(date + "T23:59:00Z"), exact, finished, upcoming,
+    type: Number(r.gameType) || 0,
+    last: last === "REG" || last === "OT" || last === "SO" ? last : "",
+    ot: last === "OT", so: last === "SO",
+    venue: apiText(r.venue) || null,
+    home, away, hs, vs
+  };
+}
+
+// Todo el calendario del equipo (terminados y por jugar), en una sola consulta que se guarda 5 minutos.
+const nhlSeasonGames = tla =>
+  memo("nhl:season:" + tla, 5 * 60e3, async () => {
+    const body = await nhlApi("/club-schedule-season/" + encodeURIComponent(tla) + "/now");
+    if (!Array.isArray(body.games)) throw new AppError("NHL (api-web.nhle.com) devolvió el calendario de " + tla + " en un formato que no reconozco.", 502);
+    return body.games.map(nhlGame).filter(Boolean);
+  });
+
+function nhlRow(g, teamId) {
+  const home = g.home.id === teamId;
+  const gf = home ? g.hs : g.vs;
+  const gc = home ? g.vs : g.hs;
+  const res = gf > gc ? "W" : "L";
+  const row = {
+    rival: (home ? g.away : g.home).name,
+    score: g.hs + "-" + g.vs + (g.so ? " (SO)" : g.ot ? " (OT)" : ""),
+    loc: home ? "L" : "V",
+    res,
+    fecha: g.date,
+    competicion: g.type === 3 ? "NHL (playoffs)" : "NHL",
+    gf, gc
+  };
+  if (g.last) row.reg3 = g.ot || g.so ? "D" : res; // a los 60 minutos: prórroga o penales = empate
+  if (g.so) row.pen = res; // ganó (W) o perdió (L) en los penales: el marcador oficial suma ese gol al ganador
+  return row;
+}
+
+/* ── MLB: partidos ─────────────────────────────────────────────────────── */
+
+const MLB_BY_ID = new Map(MLB_TEAMS.map(t => [t.id, t]));
+const MLB_POST = new Set(["F", "D", "L", "W", "P", "C"]); // comodines, series divisional y de campeonato, Serie Mundial
+
+function mlbSide(t) {
+  const id = t && t.team ? Number(t.team.id) : NaN;
+  if (!Number.isFinite(id)) return null;
+  const known = MLB_BY_ID.get(id);
+  return { id, name: known ? known.name : String((t.team && t.team.name) || "?") };
+}
+
+// status.abstractGameState: Preview (por jugar) · Live (en juego) · Final. gameType: R temporada, S pretemporada, F/D/L/W playoffs.
+function mlbGame(r) {
+  if (!r || r.gamePk == null || !r.teams) return null;
+  const home = mlbSide(r.teams.home);
+  const away = mlbSide(r.teams.away);
+  if (!home || !away) return null;
+  const st = r.status || {};
+  const abs = String(st.abstractGameState || "");
+  const off = /postponed|cancel|forfeit|suspended/i.test(String(st.detailedState || ""));
+  const hs = num(r.teams.home.score);
+  const vs = num(r.teams.away.score);
+  const finished = abs === "Final" && !off && hs !== null && vs !== null && hs !== vs;
+  const upcoming = abs === "Preview" && !off;
+  const startMs = Date.parse(r.gameDate);
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(String(r.officialDate || "")) ? r.officialDate : Number.isFinite(startMs) ? etDate(startMs) : null;
+  if (!date) return null;
+  const exact = Number.isFinite(startMs) && !st.startTimeTBD;
+  const innings = r.linescore && Array.isArray(r.linescore.innings) ? r.linescore.innings.length : null;
+  const pitcher = t => (t && t.probablePitcher && t.probablePitcher.fullName ? String(t.probablePitcher.fullName) : null);
+  return {
+    id: Number(r.gamePk), date, ts: Number.isFinite(startMs) ? startMs : Date.parse(date + "T23:59:00Z"), exact, finished, upcoming,
+    type: String(r.gameType || ""),
+    innings, extra: innings !== null && innings > (num(r.scheduledInnings) || 9),
+    venue: r.venue && r.venue.name ? String(r.venue.name) : null,
+    pitchers: { home: pitcher(r.teams.home), away: pitcher(r.teams.away) },
+    home, away, hs, vs
+  };
+}
+
+const mlbComp = t => (t === "W" ? "MLB (Serie Mundial)" : MLB_POST.has(t) ? "MLB (playoffs)" : t === "S" || t === "E" ? "MLB (pretemporada)" : "MLB");
+
+function mlbRow(g, teamId) {
+  const home = g.home.id === teamId;
+  const gf = home ? g.hs : g.vs;
+  const gc = home ? g.vs : g.hs;
+  return {
+    rival: (home ? g.away : g.home).name,
+    score: g.hs + "-" + g.vs + (g.extra ? " (" + g.innings + " entradas)" : ""),
+    loc: home ? "L" : "V",
+    res: gf > gc ? "W" : "L",
+    fecha: g.date,
+    competicion: mlbComp(g.type),
+    gf, gc
+  };
+}
+
+// Calendario del equipo entre dos fechas, con los lanzadores probables y las entradas (se guarda 5 minutos).
+const mlbTeamGames = (teamId, start, end) =>
+  memo("mlb:games:" + teamId + ":" + start + ":" + end, 5 * 60e3, async () => {
+    const body = await mlbApi("/schedule", {
+      sportId: 1, teamId, startDate: start, endDate: end, hydrate: "probablePitcher,linescore"
+    });
+    // Sin partidos en esas fechas (receso) la lista puede venir vacía o sin el campo.
+    const dates = Array.isArray(body.dates) ? body.dates : typeof body.totalGames === "number" || typeof body.totalItems === "number" ? [] : null;
+    if (!dates) throw new AppError("MLB (statsapi.mlb.com) devolvió el calendario en un formato que no reconozco.", 502);
+    const out = [];
+    for (const d of dates) for (const r of Array.isArray(d && d.games) ? d.games : []) {
+      const g = mlbGame(r);
+      if (g) out.push(g);
+    }
+    return out;
+  });
+
+/* ── Lo que cambia entre las dos ligas ─────────────────────────────────── */
+
+const NHL_NOTE =
+  "Con los datos gratuitos de la NHL NO hay lesiones, alineaciones, portero titular ni estadísticas por jugador, y el portero pesa mucho: " +
+  "avísalo en 'alertas', usa solo lo que el usuario escriba en 'contexto_del_usuario' y baja la confianza. " +
+  "Si 'descanso_y_calendario' indica que un equipo juega la segunda noche seguida o viene de muchos partidos en pocos días, tenlo en cuenta.";
+
+const MLB_NOTE =
+  "En béisbol no hay empates y el lanzador abridor es el factor más importante. Aquí viene como 'lanzadores_probables' (según la MLB, " +
+  "pueden cambiar hasta el primer lanzamiento); si alguno es null, todavía no se anunció: dilo en 'alertas'. Los datos gratuitos NO traen " +
+  "estadísticas de los lanzadores, lesiones ni alineaciones: no inventes su rendimiento, usa solo lo que el usuario escriba en " +
+  "'contexto_del_usuario' y baja la confianza. Cinco partidos dicen poco de la calidad real de un equipo.";
+
+const NHL_SPEC = {
+  tag: "NHL", sport: "hockey", teams: NHL_TEAMS, alias: NHL_ALIAS, oddsKey: NHL_ODDS_KEY,
+  ventana: "en el calendario actual",
+  baseOdds: "Ganador del partido (incl. prórroga y penales)",
+  aviso:
+    "Sin lesiones, alineaciones ni portero titular: los datos gratuitos no los incluyen y en el hockey el portero cambia el partido. " +
+    "Si sabes de alguno, escríbelo en «Contexto adicional» y vuelve a analizar.",
+  counts: g => g.type === 2 || g.type === 3,
+  row: nhlRow,
+  async games(t1, t2) {
+    const [a, b] = await Promise.all([nhlSeasonGames(t1.id), nhlSeasonGames(t2.id)]);
+    const byId = new Map();
+    for (const g of [...a, ...b]) if (!byId.has(g.id)) byId.set(g.id, g);
+    return [...byId.values()];
+  },
+  sinPartidos: t =>
+    "La NHL no tiene partidos terminados de " + t.name + " en el calendario actual (¿fuera de temporada, o la temporada aún no empieza?).",
+  comp: g => (g && g.type === 3 ? "NHL (playoffs)" : g && g.type === 1 ? "NHL (pretemporada)" : "NHL"),
+  extra: ({ all, g1, g2, t1, t2, next, ref }) => ({
+    descanso_y_calendario: {
+      fecha_de_referencia: ref,
+      nota: "Días contados con la fecha del calendario de la NHL (hora del Este de EE. UU.). 'segundo_partido_en_dos_noches' = back-to-back.",
+      local: nbaRest(all, g1[0], t1.id, ref, !!next),
+      visitante: nbaRest(all, g2[0], t2.id, ref, !!next)
+    }
+  })
+};
+
+const MLB_SPEC = {
+  tag: "MLB", sport: "béisbol", teams: MLB_TEAMS, alias: MLB_ALIAS, oddsKey: MLB_ODDS_KEY,
+  ventana: "en los últimos " + MLB_DAYS_BACK + " días",
+  baseOdds: "Ganador del partido (incluye entradas extra)",
+  aviso:
+    "Sin lesiones, alineaciones ni estadísticas de los lanzadores: los datos gratuitos no las incluyen. " +
+    "Si sabes algo, escríbelo en «Contexto adicional» y vuelve a analizar.",
+  counts: g => g.type === "R" || MLB_POST.has(g.type),
+  row: mlbRow,
+  async games(t1, t2, nowMs) {
+    const today = etDate(nowMs);
+    const start = addDays(today, -MLB_DAYS_BACK);
+    const end = addDays(today, MLB_DAYS_AHEAD);
+    const [a, b] = await Promise.all([mlbTeamGames(t1.id, start, end), mlbTeamGames(t2.id, start, end)]);
+    const byId = new Map();
+    for (const g of [...a, ...b]) if (!byId.has(g.id)) byId.set(g.id, g);
+    return [...byId.values()];
+  },
+  sinPartidos: t =>
+    "La MLB no tiene partidos terminados de " + t.name + " en los últimos " + MLB_DAYS_BACK +
+    " días (¿fuera de temporada? La MLB juega de finales de marzo a octubre).",
+  comp: g => mlbComp(g ? g.type : ""),
+  // Los abridores probables que publica la MLB (si ya los anunció) y un aviso si el pitcher que escribió el usuario no está entre ellos.
+  extra: ({ t1, t2, next, avisos, notas, mkc }) => {
+    if (!next) return null;
+    const p = next.pitchers || {};
+    if (!p.home && !p.away) {
+      avisos.push(
+        "La MLB todavía no anunció los lanzadores abridores de este partido, y en béisbol es el dato que más pesa: " +
+        "vuelve a analizar cuando los publiquen (suele ser uno o dos días antes)."
+      );
+    } else {
+      notas.push(
+        "Abridores probables según la MLB: " + t1.name + " → " + (p.home || "sin anunciar") + " · " + t2.name + " → " + (p.away || "sin anunciar") + " (pueden cambiar)."
+      );
+      if (mkc && mkc.mk.pitcher && mkc.player) {
+        const m = matchPlayer(mkc.player, [p.home, p.away].filter(Boolean));
+        if (m.none)
+          avisos.push("«" + mkc.player + "» no figura entre los abridores probables (" + [p.home, p.away].filter(Boolean).join(" y ") + "): revisa el nombre o si cambió el abridor.");
+      }
+    }
+    return { lanzadores_probables: { local: p.home || null, visitante: p.away || null } };
+  }
+};
+
+/* ── Todo junto (misma forma de respuesta que loadNbaFree) ───────────── */
+
+async function loadLeagueFree(spec, cfg, { team1, team2, mkc }) {
+  const nowMs = Date.now();
+
+  /* 1. Equipos */
+  const r1 = pickNbaTeam(spec.teams, team1, spec.alias, LEAGUE_ES);
+  const r2 = pickNbaTeam(spec.teams, team2, spec.alias, LEAGUE_ES);
+  if (!r1 || !r2) {
+    const missing = [!r1 && team1, !r2 && team2].filter(Boolean).map(n => '"' + n + '"');
+    const err = new AppError(
+      "No encontré " + missing.join(" ni ") + " entre los equipos de la " + spec.tag + " (la versión gratis de " + spec.sport + " solo cubre la " + spec.tag + "). " +
+      "Escribe el nombre como aparece aquí: " + spec.teams.map(t => t.name).join(", ") + ".",
+      404
+    );
+    err.notFree = true; // con una clave de API-Sports, el handler prueba ahí
+    throw err;
+  }
+  let t1 = r1.team;
+  let t2 = r2.team;
+  if (t1.id === t2.id) throw new AppError("Elegiste el mismo equipo como local y visitante.", 400);
+  const avisos = [r1.note, r2.note].filter(Boolean);
+
+  /* 2. Partidos de los dos equipos: de ahí salen los últimos 5 terminados y el próximo partido */
+  const all = await spec.games(t1, t2, nowMs);
+  const lastFive = id =>
+    all
+      .filter(g => g.finished && spec.counts(g) && ofTeam(g, id))
+      .sort((a, b) => b.ts - a.ts || b.id - a.id)
+      .slice(0, 5);
+  let g1 = lastFive(t1.id);
+  let g2 = lastFive(t2.id);
+  if (!g1.length) throw new AppError(spec.sinPartidos(t1), 422);
+  if (!g2.length) throw new AppError(spec.sinPartidos(t2), 422);
+  let s1 = aggregate(g1.map(g => spec.row(g, t1.id)));
+  let s2 = aggregate(g2.map(g => spec.row(g, t2.id)));
+
+  const few = [[t1, g1], [t2, g2]].filter(([, g]) => g.length < 5).map(([t, g]) => t.name + " (" + g.length + ")");
+  if (few.length)
+    avisos.push("Hay menos de 5 partidos terminados de " + few.join(" y ") + " " + spec.ventana + ": la muestra es muy pequeña.");
+
+  /* 3. Próximo partido y cuotas (opcionales: si faltan, se avisa) */
+  const today = etDate(nowMs);
+  const next = nbaUpcoming(all, t1.id, t2.id, nowMs);
+  let cuotas = {};
+  let odds = null;
+  const notas = [];
+  if (!next) {
+    avisos.push("No hay un partido próximo programado entre ambos en el calendario de la " + spec.tag + ": el análisis usa solo la forma reciente y no incluye cuotas.");
+  } else {
+    // Las cuotas 1 / 2 pertenecen al local y visitante OFICIALES del partido.
+    if (next.home.id === t2.id) {
+      [t1, t2] = [t2, t1];
+      [s1, s2] = [s2, s1];
+      [g1, g2] = [g2, g1];
+      avisos.push(
+        "La " + spec.tag + " lista a " + t1.name + " como local y a " + t2.name +
+        " como visitante en este partido; se ordenaron así para que las cuotas 1 / 2 coincidan."
+      );
+    }
+    const od = await nbaOdds(next, t1, t2, nowMs, mkc, spec.oddsKey);
+    cuotas = od.cuotas;
+    odds = od;
+    avisos.push(...od.avisos);
+    notas.push(...od.notas);
+  }
+  const ref = next ? next.date : today;
+  // Si el último partido terminado es muy viejo (receso o fuera de temporada), la forma reciente no sirve: se avisa y la confianza baja.
+  const stale = [[t1, g1], [t2, g2]]
+    .map(([t, g]) => ({ t, days: daysBetween(g[0].date, ref) }))
+    .filter(x => x.days > STALE_DAYS);
+  if (stale.length)
+    avisos.push(
+      "Los últimos partidos terminados de " + stale.map(x => x.t.name + " (hace " + x.days + " días)").join(" y ") +
+      " son muy viejos: la liga puede estar en receso o fuera de temporada y esa forma ya no sirve para predecir. La confianza se limita a " + PLAN_LIMITED_MAX_CONF + "%."
+    );
+  const payloadExtra = spec.extra ? spec.extra({ all, g1, g2, t1, t2, next, ref, avisos, notas, mkc }) : null;
+  avisos.push(spec.aviso);
+
+  const comp = spec.comp(next);
+  const other = !!mkc && !isBaseMarket(mkc.mk); // un mercado distinto al ganador del partido
+  return {
+    t1, t2, s1, s2, avisos, notas, prediccion: null, cuotas, planLimited: stale.length > 0,
+    marketAware: true,
+    cols: other ? (odds && odds.cols) || mkc.mk.cols : ["1", "2"],
+    mercadoCuotas: other ? (odds && odds.mercado) || null : spec.baseOdds,
+    labels: (odds && odds.labels) || null,
+    linea: odds && odds.linea !== undefined ? odds.linea : null,
+    jugador: (odds && odds.jugador) || null,
+    when: !next ? { fecha: null, hora: null } : next.exact ? localDateTime(new Date(next.ts).toISOString()) : { fecha: next.date, hora: null },
+    estadio: next ? next.venue : null,
+    competicion: comp,
+    liga: { nombre: comp, logo: null },
+    payloadExtra: payloadExtra || undefined
   };
 }
 
@@ -1964,7 +3519,21 @@ function compactTeam(cfg, name, s) {
   return o;
 }
 
+// Reglas extra cuando el usuario eligió uno de los mercados de la lista (cfg.marketAware).
+const MARKET_PROMPT =
+  "El usuario eligió UN mercado concreto ('mercado_analizado'): analiza solo ese mercado y haz que 'pick' sea una selección de ese mercado. " +
+  "Apóyate en las 'estadisticas' de ese bloque, que ya están calculadas con los últimos 5 partidos: no las recalcules y no inventes otras. " +
+  "Si 'datos' es 'sin_datos', no hay estadísticas gratuitas de ese mercado: dilo en 'alertas', no inventes promedios de equipos ni de jugadores, " +
+  "usa solo lo que el usuario escribió en 'contexto_del_usuario' y las cuotas si vienen, y la confianza no puede pasar de " + NO_DATA_MAX_CONF + ". " +
+  "Si 'datos' es 'parciales', la muestra está incompleta: dilo en 'alertas' y baja la confianza. " +
+  "Si 'origen_de_la_linea' dice que es solo una línea de referencia, no la presentes como la línea de una casa de apuestas. " +
+  "En mercados de jugador no supongas que el jugador juega ni cuántos minutos va a estar; si no hay estadísticas del jugador, no inventes su rendimiento. " +
+  "Si no hay cuotas de este mercado, no inventes cuotas: en 'ev' di la cuota mínima con valor (1 dividido entre tu probabilidad estimada). " +
+  "Si viene 'probabilidades_implicitas_sin_margen_pct', compara tu estimación con ellas; si viene 'doble_oportunidad_a_partir_del_1X2' son cuotas justas " +
+  "calculadas como referencia, no cuotas que ofrezca una casa. ";
+
 function systemPrompt(cfg) {
+  const extra = cfg.marketAware ? MARKET_PROMPT : "";
   if (cfg.key === "futbol")
     return (
       "Eres un tipster profesional de fútbol con 15 años de experiencia. " +
@@ -1975,6 +3544,7 @@ function systemPrompt(cfg) {
       "Si 'avisos_de_datos' advierte que los partidos son antiguos o que el plan de la API no incluye la temporada actual, repítelo en 'alertas' y baja mucho la confianza. " +
       "Calcula la probabilidad implícita de las cuotas (1/cuota) y solo habla de valor positivo (+EV) si tu estimación " +
       "es claramente mayor que la implícita; si no hay cuotas, no hables de +EV. " +
+      extra +
       "Respondes ÚNICAMENTE con un objeto JSON válido, sin texto adicional, sin markdown y sin backticks."
     );
   return (
@@ -1988,11 +3558,35 @@ function systemPrompt(cfg) {
     "Si 'avisos_de_datos' advierte que los partidos son antiguos, repítelo en 'alertas' y baja mucho la confianza. " +
     "Calcula la probabilidad implícita de las cuotas (1/cuota) y solo habla de valor positivo (+EV) si tu estimación " +
     "es claramente mayor que la implícita; si no hay cuotas, no hables de +EV. " +
+    extra +
     "Respondes ÚNICAMENTE con un objeto JSON válido, sin texto adicional, sin markdown y sin backticks."
   );
 }
 
-function schemaFor(cfg, cols) {
+// Qué poner en pick_col según el mercado (las columnas de la tabla de cuotas).
+function pickColHelp(mk, cols) {
+  if (mk.kind === "total" || mk.kind === "prop") return "'MAS' si el pick es más (Over) que la línea, 'MENOS' si es menos (Under); si no, null";
+  if (mk.kind === "btts") return "'SI' si el pick es que ambos marcan, 'NO' si no; si no, null";
+  if (mk.kind === "handicap") return "'1' si el pick es el local con su hándicap, '2' si es el visitante con el suyo; si no, null";
+  if (mk.kind === "dc") return "'1X', '12' o 'X2' según la doble oportunidad del pick; si no, null";
+  if (cols.includes("X")) return "'1', 'X' o '2' si el pick equivale exactamente a ese resultado; si no, null";
+  return "'1' (gana el local) o '2' (gana el visitante) si el pick equivale exactamente a ese ganador; si no, null";
+}
+
+function schemaFor(cfg, cols, mk) {
+  if (mk)
+    return {
+      resumen: "2-3 frases sobre el partido y el momento de cada equipo, enfocadas en ESTE mercado",
+      pick: "Selección recomendada de ESTE mercado, ej: '" + mk.pick + "'",
+      pick_col: pickColHelp(mk, cols),
+      confianza: 60,
+      stake: "unidades sugeridas de 1 a 5 (1 = mínimo), ej: '2/5 unidades'",
+      razon: "Razonamiento basado únicamente en los datos recibidos",
+      ev: "texto corto sobre el valor frente a las cuotas; si no hay cuotas, la cuota mínima con valor; null si no aplica",
+      alertas: ["limitaciones de los datos o riesgos a vigilar"],
+      picks_alt: [{ mercado: "ej: " + mk.alt, cuota: null, conf: 55 }],
+      analisis_mercado: "Lectura de las cuotas; si no hay cuotas, indícalo"
+    };
   if (cfg.key === "futbol")
     return {
       resumen: "2-3 frases sobre el partido y el momento de cada equipo",
@@ -2023,16 +3617,18 @@ function schemaFor(cfg, cols) {
 }
 
 // Mensaje con los datos reales y el esquema que la IA debe completar (igual para Claude y Gemini).
-function buildUserMsg(cfg, payload, { cols, mercadoCuotas, hasOdds }) {
-  const oddsLine = cfg.key === "futbol"
-    ? "solo tenemos cuotas 1X2"
-    : hasOdds ? "solo tenemos cuotas del mercado '" + mercadoCuotas + "'" : "no hay cuotas para este partido";
+function buildUserMsg(cfg, payload, { cols, mercadoCuotas, hasOdds, mk }) {
+  const oddsLine = mk
+    ? hasOdds ? "tenemos cuotas del mercado '" + mercadoCuotas + "'" : "no hay cuotas de este mercado"
+    : cfg.key === "futbol"
+      ? "solo tenemos cuotas 1X2"
+      : hasOdds ? "solo tenemos cuotas del mercado '" + mercadoCuotas + "'" : "no hay cuotas para este partido";
 
   return (
     "Analiza este partido con los datos reales y devuelve el JSON.\n\n" +
     "DATOS REALES:\n" + JSON.stringify(payload, null, 2) + "\n\n" +
     "Esquema a completar (" + oddsLine + "; en picks_alt pon 'cuota' solo si viene en los datos, si no null):\n" +
-    JSON.stringify(schemaFor(cfg, cols), null, 2)
+    JSON.stringify(schemaFor(cfg, cols, mk), null, 2)
   );
 }
 
@@ -2271,16 +3867,33 @@ export default async function handler(req, res) {
         'Por ahora el bot analiza fútbol, baloncesto, béisbol y hockey. "' + sport + '" todavía no está disponible.',
         400
       );
-    const market = clean(b.market, 40) || cfg.mercadoDefault;
+    const market = clean(b.market, 80) || cfg.mercadoDefault;
     if (norm(team1) === norm(team2))
       throw new AppError("Elegiste el mismo equipo como local y visitante.", 400);
+
+    // Mercado de la lista (con su jugador y su línea, si los usa). Un nombre que no está en la lista se analiza como antes.
+    const mk = resolveMarket(cfg, market);
+    const player = clean(b.player, 60);
+    const lineIn = parseLine(b.line);
+    if (Number.isNaN(lineIn))
+      throw new AppError("La línea debe ser un número, por ejemplo 2.5 (o -1.5 en un hándicap).", 400);
+    if (mk && (mk.kind === "total" || mk.kind === "prop") && lineIn !== null && lineIn <= 0)
+      throw new AppError("La línea de este mercado debe ser mayor que 0 (por ejemplo 2.5).", 400);
+    if (mk && mk.kind === "prop" && !player)
+      throw new AppError("Escribe el nombre del " + (mk.pitcher ? "pitcher abridor" : "jugador") + " para analizar «" + mk.label + "».", 400);
+    const usesLine = !!mk && (mk.kind === "total" || mk.kind === "handicap" || mk.kind === "prop");
+    const userLine = usesLine ? (lineIn !== null ? lineIn : mk.forcedLine !== undefined ? mk.forcedLine : null) : null;
+    const mkc = mk ? { mk, line: userLine, player: mk.kind === "prop" ? player : "" } : null;
 
     // Se validan las claves ANTES de gastar consultas de las APIs de datos.
     // Fútbol: con FOOTBALL_DATA_TOKEN se usan los datos gratis de football-data.org.
     // Baloncesto: con BALLDONTLIE_API_KEY y liga NBA (o sin liga) se usan los datos gratis de BALLDONTLIE.
+    // Hockey y béisbol: con liga NHL / MLB (o sin liga) se usan las APIs gratuitas de la NHL y la MLB, que no piden clave.
     const freeFootball = cfg.key === "futbol" && !!process.env.FOOTBALL_DATA_TOKEN;
     const freeNba = cfg.key === "baloncesto" && !!process.env.BALLDONTLIE_API_KEY && wantsNba(league);
-    if (!freeFootball && !freeNba && !apiKeyFor(cfg))
+    const freeNhl = cfg.key === "hockey" && wantsNhl(league);
+    const freeMlb = cfg.key === "beisbol" && wantsMlb(league);
+    if (!freeFootball && !freeNba && !freeNhl && !freeMlb && !apiKeyFor(cfg))
       throw new AppError(
         cfg.key === "futbol"
           ? "Falta la variable FOOTBALL_DATA_TOKEN en Vercel (gratis en football-data.org), o FOOTBALL_API_KEY si usas API-Football (Settings → Environment Variables)."
@@ -2288,7 +3901,9 @@ export default async function handler(req, res) {
             ? process.env.BALLDONTLIE_API_KEY
               ? "La versión gratis de baloncesto solo cubre la NBA. Para «" + league + "» hace falta FOOTBALL_API_KEY (API-Sports) en Vercel (Settings → Environment Variables)."
               : "Falta la variable BALLDONTLIE_API_KEY en Vercel (gratis en app.balldontlie.io) para analizar la NBA, o FOOTBALL_API_KEY si usas API-Sports (Settings → Environment Variables)."
-            : "Falta la variable FOOTBALL_API_KEY en Vercel (Settings → Environment Variables).",
+            : cfg.key === "hockey"
+              ? "La versión gratis de hockey solo cubre la NHL. Para «" + league + "» hace falta FOOTBALL_API_KEY (API-Sports) en Vercel (Settings → Environment Variables)."
+              : "La versión gratis de béisbol solo cubre la MLB. Para «" + league + "» hace falta FOOTBALL_API_KEY (API-Sports) en Vercel (Settings → Environment Variables).",
         500
       );
     const provider = aiProvider();
@@ -2299,8 +3914,10 @@ export default async function handler(req, res) {
       );
 
     /* 1-3. Datos reales: equipos, últimos 5, próximo partido, cuotas */
-    const args = { team1, team2, league };
+    const args = { team1, team2, league, mkc };
     let nbaFree = freeNba;
+    let nhlFree = freeNhl;
+    let mlbFree = freeMlb;
     let data;
     if (cfg.key === "futbol") {
       data = await (freeFootball ? loadFootballFD : loadFootball)(cfg, args);
@@ -2313,14 +3930,56 @@ export default async function handler(req, res) {
         nbaFree = false;
         data = await loadOther(cfg, args);
       }
+    } else if (freeNhl || freeMlb) {
+      try {
+        data = await loadLeagueFree(freeNhl ? NHL_SPEC : MLB_SPEC, cfg, args);
+      } catch (e) {
+        // Un equipo que no es de la NHL / MLB, o una API gratuita caída o cambiada: con clave de API-Sports se busca ahí.
+        const fallback = !!e && (e.notFree || (e instanceof AppError && e.status >= 502));
+        if (!(fallback && apiKeyFor(cfg))) throw e;
+        nhlFree = false;
+        mlbFree = false;
+        data = await loadOther(cfg, args);
+      }
     } else {
       data = await loadOther(cfg, args);
     }
-    const { t1, t2, s1, s2, avisos, prediccion, cuotas } = data;
+    const { t1, t2, s1, s2, avisos, prediccion } = data;
+    // API-Sports solo trae las cuotas del ganador / 1X2: no se mezclan con otro mercado.
+    const legacyMismatch = !!mk && !data.marketAware && !isBaseMarket(mk);
+    const cuotas = legacyMismatch ? {} : data.cuotas;
+    const cols = legacyMismatch ? mk.cols : data.cols;
+    const mercadoCuotas = legacyMismatch ? null : data.mercadoCuotas;
+    if (legacyMismatch && Object.keys(data.cuotas).length)
+      avisos.push(
+        "Las cuotas de API-Sports son del ganador / 1X2 y no corresponden a «" + mk.label + "»: no se muestran. " +
+        "Con los datos gratuitos (football-data.org / BALLDONTLIE + The Odds API) sí se piden las cuotas de este mercado."
+      );
     const hasOdds = Object.keys(cuotas).length > 0;
     const tz = process.env.APP_TIMEZONE || "America/Tegucigalpa";
     // Con los datos gratis de la NBA no hay lesiones: la IA recibe esa advertencia y un tope de confianza menor.
-    const aiCfg = nbaFree ? { ...cfg, maxConf: 70, nota: cfg.nota + " " + NBA_NOTE } : cfg;
+    const aiBase = nbaFree
+      ? { ...cfg, maxConf: 70, nota: cfg.nota + " " + NBA_NOTE }
+      : nhlFree
+        ? { ...cfg, nota: cfg.nota + " " + NHL_NOTE }
+        : mlbFree
+          ? { ...cfg, nota: MLB_NOTE }
+          : cfg;
+    const aiCfg = mk ? { ...aiBase, marketAware: true } : aiBase;
+
+    // Estadísticas del mercado elegido (con los últimos 5 partidos de cada equipo) y la línea que se analiza:
+    // la que escribió el usuario, si no la principal de las casas y, si no hay, una línea típica de referencia.
+    let mstats = null;
+    let lineSrc = null;
+    if (mk) {
+      const oddsLine = data.linea !== undefined && data.linea !== null ? data.linea : null;
+      lineSrc = userLine !== null ? "usuario" : oddsLine !== null ? "cuotas" : mk.defLine !== undefined ? "referencia" : null;
+      const effLine = userLine !== null ? userLine : oddsLine !== null ? oddsLine : mk.defLine !== undefined ? mk.defLine : null;
+      mstats = marketStats(mk, {
+        rows1: s1.ultimos5, rows2: s2.ultimos5, line: effLine, lineSrc, player,
+        jugadorResuelto: data.jugador, jugadorData: data.jugadorData
+      });
+    }
 
     /* 4. Análisis de Claude con datos reales */
     const payload = {
@@ -2330,24 +3989,32 @@ export default async function handler(req, res) {
         ? data.when.fecha + (data.when.hora ? " " + data.when.hora + " (" + tz + ")" : "")
         : "Sin partido próximo programado",
       estadio: data.estadio,
-      mercado_de_interes: market,
+      mercado_de_interes: mk ? mk.label : market,
       cuota_objetivo_del_usuario: cuota || null,
       contexto_del_usuario: ctx || null,
       local: compactTeam(aiCfg, t1.name, s1),
       visitante: compactTeam(aiCfg, t2.name, s2)
     };
-    if (cfg.key === "futbol") {
-      if (!freeFootball) payload.prediccion_api_football = prediccion;
+    if (cfg.key === "futbol" && !freeFootball) payload.prediccion_api_football = prediccion;
+    if (cfg.key === "futbol" && (!mk || isBaseMarket(mk))) {
       payload.cuotas_1X2_por_casa = hasOdds ? cuotas : null;
     } else {
-      payload.mercado_de_las_cuotas = hasOdds ? data.mercadoCuotas : null;
+      payload.mercado_de_las_cuotas = hasOdds ? mercadoCuotas : null;
       payload.cuotas_por_casa = hasOdds ? cuotas : null;
+    }
+    if (mstats) payload.mercado_analizado = mstats.payload;
+    if (mk && !isBaseMarket(mk) && hasOdds) {
+      const implied = impliedProbs(cuotas, cols);
+      if (implied) {
+        payload.probabilidades_implicitas_sin_margen_pct = implied;
+        if (mk.kind === "dc" && mk.ref3) payload.doble_oportunidad_a_partir_del_1X2 = dcFrom3way(implied);
+      }
     }
     if (data.payloadExtra) Object.assign(payload, data.payloadExtra);
     payload.avisos_de_datos = avisos;
 
     const ai = await aiAnalysis(
-      provider, aiCfg, payload, { cols: data.cols, mercadoCuotas: data.mercadoCuotas, hasOdds }, t0
+      provider, aiCfg, payload, { cols, mercadoCuotas, hasOdds, mk }, t0
     );
     const analisis = ai.analisis;
 
@@ -2357,15 +4024,22 @@ export default async function handler(req, res) {
     // Con un plan de la API que no trae la temporada actual, el análisis usa partidos viejos:
     // nunca puede salir como una recomendación segura, diga lo que diga el modelo.
     if (data.planLimited) conf = Math.min(conf, PLAN_LIMITED_MAX_CONF);
+    // Sin estadísticas del mercado (córners, tarjetas, jugadores…) nunca puede salir como una apuesta segura.
+    if (mstats && mstats.datos === "sin_datos") conf = Math.min(conf, NO_DATA_MAX_CONF);
+    else if (mstats && mstats.datos === "parciales") conf = Math.min(conf, PARTIAL_DATA_MAX_CONF);
     analisis.confianza = conf;
     analisis.nivel = conf >= 70 ? "strong" : conf >= 55 ? "medium" : "risky";
     analisis.pick = analisis.pick || "Sin pick claro";
-    analisis.alertas = [...avisos, ...(data.notas || []), ...(Array.isArray(analisis.alertas) ? analisis.alertas : []).map(String)];
+    analisis.alertas = [
+      ...avisos, ...(data.notas || []), ...(mstats ? mstats.alertas : []),
+      ...(Array.isArray(analisis.alertas) ? analisis.alertas : []).map(String)
+    ];
+    if (mstats && mstats.datos === "sin_datos") analisis.stake = "Sin stake: no hay datos verificados de este mercado";
     analisis.picks_alt = (Array.isArray(analisis.picks_alt) ? analisis.picks_alt : []).filter(p => p && p.mercado);
 
     // Solo se acepta una columna que exista en las cuotas mostradas (en 2 opciones no hay "X").
     const col = analisis.pick_col == null ? "" : String(analisis.pick_col).trim().toUpperCase();
-    const mejor = data.cols.includes(col) ? bestFor(cuotas, col) : null;
+    const mejor = cols.includes(col) ? bestFor(cuotas, col) : null;
 
     return res.status(200).json({
       deporte: cfg.key,
@@ -2381,12 +4055,33 @@ export default async function handler(req, res) {
       },
       prediccion_api: prediccion,
       cuotas,
-      cuotas_cols: data.cols,
-      cuotas_mercado: hasOdds ? data.mercadoCuotas : null,
+      cuotas_cols: cols,
+      cuotas_mercado: hasOdds ? mercadoCuotas : null,
+      cuotas_labels: hasOdds && data.labels ? data.labels : null,
       mejor,
+      mercado: mk && mstats
+        ? {
+            id: mk.id,
+            nombre: mk.label,
+            tipo: mk.kind,
+            jugador: mstats.payload.jugador || null,
+            linea: mstats.payload.linea !== undefined ? mstats.payload.linea : null,
+            origen_linea: lineSrc,
+            datos: mstats.datos,
+            nota: mstats.payload.aviso_de_datos || null
+          }
+        : null,
       analisis,
       meta: {
-        datos: freeFootball ? "football-data.org + The Odds API" : nbaFree ? "BALLDONTLIE + The Odds API" : "API-Sports",
+        datos: freeFootball
+          ? "football-data.org + The Odds API"
+          : nbaFree
+            ? "BALLDONTLIE + The Odds API"
+            : nhlFree
+              ? "NHL (api-web.nhle.com) + The Odds API"
+              : mlbFree
+                ? "MLB (statsapi.mlb.com) + The Odds API"
+                : "API-Sports",
         ia: ai.ia
       }
     });
