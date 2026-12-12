@@ -12,12 +12,54 @@ const SPORTS = [
   { id: "Americano",  emoji: "🏈", ok: false }
 ];
 
+/* Mercados de cada deporte. El nombre (label) tiene que ser IGUAL al que usa el servidor (pages/api/analyze.js).
+   line: casilla de línea (opcional), con un ejemplo · player: pide un jugador (obligatorio; "pitcher" = lanzador abridor)
+   neg: la línea puede ser negativa (teclado normal) · hint: explicación corta
+   sinDatos: aviso cuando las APIs gratuitas no traen la estadística de ese mercado */
+const SIN_ESTADISTICA = "Las APIs gratuitas no traen esta estadística de los últimos partidos. Puedes pegar tus datos en «Contexto adicional» para que la IA los use, pero la confianza no pasa de 40% porque el bot no puede verificarlos.";
+const SIN_JUGADOR     = "Las APIs gratuitas no traen estadísticas por jugador (cuando conectemos una de pago se llenarán solas). Puedes pegar sus últimos partidos en «Contexto adicional» para que la IA los use, pero la confianza no pasa de 40% porque el bot no puede verificarlos.";
 const MARKETS = {
-  Futbol:     ["1X2 (Resultado)","Doble Oportunidad","BTTS","Over/Under 2.5","Over/Under 3.5","Handicap Asiatico","HT/FT","Primer Goleador"],
-  Baloncesto: ["Ganador del partido","Handicap de puntos","Total de puntos (Over/Under)","Ganador 1ra mitad","Ganador por cuarto"],
-  Beisbol:    ["Ganador del partido","Run line (handicap)","Total de carreras (Over/Under)","Primeras 5 entradas"],
-  Hockey:     ["Ganador del partido","1X2 (tiempo reglamentario)","Puck line (handicap)","Total de goles (Over/Under)"]
+  Futbol: [
+    { label: "1X2 (Resultado)" },
+    { label: "Total de goles (Over/Under)", line: "2.5" },
+    { label: "Doble oportunidad", hint: "1X: local o empate · 12: gana alguno de los dos · X2: visitante o empate." },
+    { label: "BTTS (Ambos marcan)" },
+    { label: "Total de córners", line: "9.5", sinDatos: SIN_ESTADISTICA },
+    { label: "Hándicap", line: "-1.5", neg: true, hint: "La línea es la del equipo local: -1.5 si el local da 1.5 goles, +1.5 si los recibe." },
+    { label: "Total de tarjetas", line: "4.5", sinDatos: SIN_ESTADISTICA },
+    { label: "Total de goles 1er tiempo", line: "1.5" },
+    { label: "Total de fueras de juego", line: "3.5", sinDatos: SIN_ESTADISTICA + " Además, las casas de la API de cuotas no ofrecen este mercado." },
+    { label: "Total de remates a puerta", line: "8.5", sinDatos: SIN_ESTADISTICA + " Además, la API de cuotas solo trae los remates de cada jugador, no el total del partido." }
+  ],
+  Baloncesto: [
+    { label: "Ganador del partido" },
+    { label: "Total de puntos (Over/Under)", line: "225.5" },
+    { label: "Ganador 1ra mitad", hint: "Usa los puntos de los dos primeros cuartos de los últimos partidos, si la API los trae." },
+    { label: "Total de puntos 1ra mitad", line: "112.5" },
+    { label: "Jugador: Puntos",   player: true, playerEx: "LeBron James", line: "24.5", sinDatos: SIN_JUGADOR },
+    { label: "Jugador: Rebotes",  player: true, playerEx: "LeBron James", line: "8.5",  sinDatos: SIN_JUGADOR },
+    { label: "Jugador: Bloqueos", player: true, playerEx: "Victor Wembanyama", line: "1.5", sinDatos: SIN_JUGADOR }
+  ],
+  Beisbol: [
+    { label: "Ganador del partido", hint: "Incluye entradas extra." },
+    { label: "Total de carreras (Over/Under)", line: "8.5", hint: "Incluye entradas extra." },
+    { label: "Handicap (run line)", line: "-1.5", neg: true, hint: "La línea es la del equipo local: -1.5 si el local da 1.5 carreras, +1.5 si las recibe." },
+    { label: "Jugador: Hits",         player: true, playerEx: "Aaron Judge", line: "0.5", sinDatos: SIN_JUGADOR },
+    { label: "Jugador: Home runs",    player: true, playerEx: "Aaron Judge", line: "0.5", sinDatos: SIN_JUGADOR },
+    { label: "Jugador: Bases totales", player: true, playerEx: "Aaron Judge", line: "1.5", sinDatos: SIN_JUGADOR },
+    { label: "Pitcher abridor: Ponches", player: "pitcher", playerEx: "Gerrit Cole", line: "5.5", sinDatos: SIN_JUGADOR }
+  ],
+  Hockey: [
+    { label: "Ganador del partido (incl. prórroga y penales)" },
+    { label: "Handicap (puck line)", line: "-1.5", neg: true, hint: "La línea es la del equipo local: -1.5 si el local da 1.5 goles, +1.5 si los recibe." },
+    { label: "Total de goles (Over/Under)", line: "5.5" },
+    { label: "Doble oportunidad (60 min)", hint: "Cuenta el resultado a los 60 minutos: si hay prórroga o penales, se toma como empate." },
+    { label: "Jugador: Remates a puerta", player: true, playerEx: "Auston Matthews", line: "2.5", sinDatos: SIN_JUGADOR },
+    { label: "Jugador: Goles",            player: true, playerEx: "Auston Matthews", line: "0.5", sinDatos: SIN_JUGADOR },
+    { label: "Jugador: Puntos",           player: true, playerEx: "Auston Matthews", line: "0.5", sinDatos: SIN_JUGADOR }
+  ]
 };
+const marketOf = (sport, label) => (MARKETS[sport] || MARKETS.Futbol).find(m => m.label === label) || (MARKETS[sport] || MARKETS.Futbol)[0];
 
 const LEAGUES = {
   Futbol:     ["Premier League","La Liga","Serie A","Bundesliga","Ligue 1","Champions League","Europa League","MLS"],
@@ -41,7 +83,12 @@ const UNIT_LABELS = {
   beisbol:    ["Carreras anotadas", "Carreras recibidas"]
 };
 
-const COL_NAMES = { "1": "1 (Local)", "X": "X (Empate)", "2": "2 (Visitante)" };
+const COL_NAMES = {
+  "1": "1 (Local)", "X": "X (Empate)", "2": "2 (Visitante)",
+  "1X": "1X (Local o empate)", "12": "12 (Cualquiera gana)", "X2": "X2 (Visitante o empate)",
+  "SI": "Sí", "NO": "No", "MAS": "Más (Over)", "MENOS": "Menos (Under)"
+};
+const LINE_ORIGIN = { usuario: " (la tuya)", cuotas: " (de las casas)", referencia: " (solo de referencia)" };
 
 const STEPS = [
   "Buscando equipos...",
@@ -134,7 +181,9 @@ export default function TipsterBot() {
   const [league,  setLeague]  = useState("");
   const [team1,   setTeam1]   = useState("");
   const [team2,   setTeam2]   = useState("");
-  const [market,  setMarket]  = useState(MARKETS.Futbol[0]);
+  const [market,  setMarket]  = useState(MARKETS.Futbol[0].label);
+  const [player,  setPlayer]  = useState("");
+  const [line,    setLine]    = useState("");
   const [ctx,     setCtx]     = useState("");
   const [loading, setLoading] = useState(false);
   const [result,  setResult]  = useState(null);
@@ -142,16 +191,35 @@ export default function TipsterBot() {
   const [step,    setStep]    = useState(""); // estado de carga
 
   const sportInfo = SPORTS.find(s => s.id === sport) || SPORTS[0];
+  const mk = marketOf(sport, market);
 
   /* Al cambiar de deporte, mercado y liga se reinician (cada deporte tiene los suyos). */
   const pickSport = id => {
     setSport(id);
-    setMarket(MARKETS[id][0]);
+    setMarket(MARKETS[id][0].label);
     setLeague("");
+    setPlayer("");
+    setLine("");
+  };
+
+  /* Al cambiar de mercado se borran el jugador y la línea (cada mercado usa los suyos). */
+  const pickMarket = label => {
+    setMarket(label);
+    setPlayer("");
+    setLine("");
+    setError("");
   };
 
   const analyze = async () => {
     if (!team1.trim() || !team2.trim()) { setError("Introduce ambos equipos."); return; }
+    if (mk.player && !player.trim()) {
+      setError("Escribe el nombre del " + (mk.player === "pitcher" ? "pitcher abridor" : "jugador") + " para analizar «" + mk.label + "».");
+      return;
+    }
+    if (mk.line && line.trim() && !/^[+\-−]?\d{1,3}([.,]\d{1,2})?$/.test(line.trim())) {
+      setError("La línea debe ser un número, por ejemplo " + mk.line + ".");
+      return;
+    }
     setError(""); setLoading(true); setResult(null);
 
     // Simular pasos de carga
@@ -166,7 +234,11 @@ export default function TipsterBot() {
       const res  = await fetch("/api/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sport, league, team1, team2, market, ctx })
+        body: JSON.stringify({
+          sport, league, team1, team2, market, ctx,
+          player: mk.player ? player.trim() : "",
+          line:   mk.line   ? line.trim()   : ""
+        })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Error del servidor");
@@ -188,6 +260,7 @@ export default function TipsterBot() {
   /* Cuotas: 3 columnas (1 X 2) o solo 2 (ganador) según lo que devuelva el servidor */
   const oddsCols  = result?.cuotas_cols?.length ? result.cuotas_cols : ["1", "X", "2"];
   const oddsStyle = oddsCols.length === 2 ? { gridTemplateColumns: "minmax(70px, 90px) 1fr 1fr" } : undefined;
+  const colName   = k => result?.cuotas_labels?.[k] || COL_NAMES[k] || k; // el servidor pone la línea (ej: "Más 2.5")
 
   return (
     <div className="app">
@@ -255,16 +328,47 @@ export default function TipsterBot() {
           {/* Mercado */}
           <div className="field-group">
             <label className="lbl" htmlFor="f-mercado">Mercado</label>
-            <select id="f-mercado" className="inp" value={market} onChange={e => setMarket(e.target.value)}>
-              {MARKETS[sport].map(m => <option key={m}>{m}</option>)}
+            <select id="f-mercado" className="inp" value={market} onChange={e => pickMarket(e.target.value)}>
+              {MARKETS[sport].map(m => <option key={m.label} value={m.label}>{m.label}</option>)}
             </select>
+            {mk.hint && <div className="odds-note" style={{ marginTop: 8, marginBottom: 0 }}>{mk.hint}</div>}
+            {mk.sinDatos && <div className="rec-alerta">⚡ {mk.sinDatos}</div>}
           </div>
+
+          {/* Jugador y línea (solo en los mercados que los usan) */}
+          {(mk.player || mk.line) && (
+            <div className={mk.player && mk.line ? "two-col" : undefined}>
+              {mk.player && (
+                <div className="field-group">
+                  <label className="lbl" htmlFor="f-jugador">{mk.player === "pitcher" ? "⚾ Pitcher abridor" : "👤 Jugador"}</label>
+                  <input id="f-jugador" className="inp" value={player} onChange={e => setPlayer(e.target.value)}
+                    placeholder={"Ej: " + (mk.playerEx || "nombre y apellido")} autoComplete="off" autoCapitalize="words" spellCheck={false} />
+                </div>
+              )}
+              {mk.line && (
+                <div className="field-group">
+                  <label className="lbl" htmlFor="f-linea">Línea (opcional)</label>
+                  <input id="f-linea" className="inp" value={line} onChange={e => setLine(e.target.value)}
+                    inputMode={mk.neg ? undefined : "decimal"} placeholder={"Ej: " + mk.line}
+                    autoComplete="off" autoCapitalize="off" spellCheck={false} />
+                </div>
+              )}
+            </div>
+          )}
+          {mk.line && (
+            <div className="odds-note" style={{ marginTop: -6, marginBottom: 16 }}>
+              Si dejas la línea vacía uso la principal de las casas de apuestas (o una de referencia si no hay cuotas).
+            </div>
+          )}
 
           {/* Contexto */}
           <div className="field-group">
             <label className="lbl" htmlFor="f-ctx">Contexto adicional</label>
             <textarea id="f-ctx" className="inp inp-ta" value={ctx} onChange={e => setCtx(e.target.value)}
-              rows={3} placeholder="Lesiones, suspensiones, condiciones, noticias..." />
+              rows={3}
+              placeholder={mk.sinDatos
+                ? "Pega aquí los datos que tengas (últimos partidos, promedios, la línea de tu casa), lesiones, noticias..."
+                : "Lesiones, suspensiones, condiciones, noticias..."} />
           </div>
 
           {error && <div className="err-box">{error}</div>}
@@ -312,6 +416,20 @@ export default function TipsterBot() {
               )}
               {result.partido?.estadio && (
                 <div className="match-meta">📍 {result.partido.estadio}</div>
+              )}
+              {result.mercado?.nombre && (
+                <div className="match-meta">
+                  🎯 {result.mercado.nombre}
+                  {result.mercado.jugador && " · " + result.mercado.jugador}
+                  {result.mercado.linea !== null && result.mercado.linea !== undefined &&
+                    " · línea " + result.mercado.linea + (LINE_ORIGIN[result.mercado.origen_linea] || "")}
+                </div>
+              )}
+              {result.mercado?.datos === "sin_datos" && (
+                <div className="rec-alerta" style={{ textAlign: "center" }}>⚡ Sin estadísticas gratuitas de este mercado: la confianza está limitada.</div>
+              )}
+              {result.mercado?.datos === "parciales" && (
+                <div className="rec-alerta" style={{ textAlign: "center" }}>⚡ Datos parciales de este mercado: la confianza está reducida.</div>
               )}
             </div>
 
@@ -380,7 +498,7 @@ export default function TipsterBot() {
                 )}
                 <div className="odds-header" style={oddsStyle}>
                   <div />
-                  {oddsCols.map(k => <div key={k} className="oh">{COL_NAMES[k] || k}</div>)}
+                  {oddsCols.map(k => <div key={k} className="oh">{colName(k)}</div>)}
                 </div>
                 {Object.entries(result.cuotas).map(([book, odds]) => {
                   const isBest = result.mejor?.casa?.toLowerCase() === book.toLowerCase();
@@ -397,7 +515,7 @@ export default function TipsterBot() {
                 })}
                 {result.mejor && (
                   <div className="best-tip">
-                    ★ Mejor cuota: <strong>{result.mejor.casa}</strong> — mercado <strong>{result.mejor.col}</strong> → <strong>{result.mejor.valor}</strong>
+                    ★ Mejor cuota: <strong>{result.mejor.casa}</strong> — <strong>{colName(result.mejor.col)}</strong> → <strong>{result.mejor.valor}</strong>
                   </div>
                 )}
               </div>
