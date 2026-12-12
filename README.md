@@ -13,6 +13,7 @@ Bot de análisis de apuestas deportivas con **datos reales** e **IA**. Funciona 
 - Análisis inteligente con **Gemini** (o con Claude, si prefieres y tienes saldo)
 - Pick recomendado con % de confianza y stake
 - Picks alternativos y análisis de las cuotas del mercado
+- **Historial de análisis:** cada análisis se guarda en tu dispositivo (hasta 100) y puedes volver a abrirlo completo
 - **PWA instalable en iPhone, Android y Windows**
 
 ### Qué cubre la versión gratis
@@ -167,6 +168,17 @@ Tu bot estará en una URL como: `https://tipsterbot-pro.vercel.app`
 5. En **Hockey** y **Béisbol** el uso es igual: escribe los dos equipos (`Bruins` y `Maple Leafs`, `Yankees` y `Red Sox`) y deja «Liga» vacía o con NHL / MLB. En los mercados de béisbol del pitcher, escribe el nombre del abridor.
 6. Si el mercado no tiene estadísticas gratis (córners, tarjetas, jugadores…), el bot lo avisa, **limita la confianza a 40 %** y no recomienda stake. Puedes pegar tus datos en «Contexto adicional» para que la IA los use, pero la confianza se queda en ese tope porque el bot no puede verificarlos.
 7. Pulsa **↗ Analizar partido ahora**. Verás la forma de cada equipo, las cuotas del mercado (si ya existen) y el pick recomendado.
+8. Al terminar, **← Nuevo análisis** te lleva a la pantalla de inicio con todos los campos en blanco (deporte en Fútbol, mercado inicial).
+
+### Historial de análisis
+
+En la pantalla de inicio, el botón **🕘 Historial de análisis** muestra todos los partidos que has analizado, el más reciente primero: equipos, mercado, pick, confianza (con su color) y la fecha y hora en que lo analizaste.
+
+- **Tocar una tarjeta** abre el análisis completo tal como se vio ese día, con un aviso de que las cuotas y los datos son de ese momento. Desde ahí vuelves al historial o empiezas uno nuevo.
+- **🗑** borra un análisis (pide confirmación). **Borrar todo el historial** vacía la lista.
+- Se guardan hasta **100** análisis; al pasar de ese número se borran solos los más viejos.
+- **Dónde se guarda:** solo en el navegador de ese dispositivo, nunca en un servidor. Por eso el historial del teléfono y el de la computadora son independientes, no se sincronizan y se pierden si limpias los datos del navegador. En iPhone conviene usar la app instalada en la pantalla de inicio: Safari puede borrar los datos de un sitio web que no se visita en mucho tiempo.
+- Solo se guardan los análisis que terminan bien (si hay un error, no se guarda nada). Los análisis hechos antes de activar el historial no se pueden recuperar.
 
 ---
 
@@ -226,6 +238,7 @@ tipsterbot-pwa/
 - El `.env.local` está en `.gitignore` → no se sube a GitHub
 - El `.env.example` SÍ se sube a GitHub: déjalo siempre con marcadores, nunca con claves reales
 - Todo el tráfico a APIs externas pasa por tu backend (`/api/analyze`)
+- El historial de análisis vive solo en el navegador de cada dispositivo; el servidor no lo guarda ni lo ve
 - Si alguna vez una clave termina en un chat, una captura o GitHub, **revócala y crea otra** en el panel de ese servicio: borrar el mensaje no basta
 
 ---
