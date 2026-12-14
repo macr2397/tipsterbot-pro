@@ -13,16 +13,17 @@ Bot de análisis de apuestas deportivas con **datos reales** e **IA**. Funciona 
 - Análisis inteligente con **Gemini** (o con Claude, si prefieres y tienes saldo)
 - Pick recomendado con % de confianza y stake
 - Picks alternativos y análisis de las cuotas del mercado
+- **Menús desplegables:** la liga, el equipo local y el equipo visitante se eligen de una lista (sin escribir a mano), igual que el mercado
 - **Historial de análisis:** cada análisis se guarda en tu dispositivo (hasta 100) y puedes volver a abrirlo completo
 - **PWA instalable en iPhone, Android y Windows**
 
 ### Qué cubre la versión gratis
 
-- **Fútbol de estas 12 competiciones:** Premier League, Championship, La Liga, Bundesliga, Serie A, Ligue 1, Eredivisie, Primeira Liga, Brasileirão, Champions League, Eurocopa y Mundial.
-- **NBA (baloncesto):** últimos 5 partidos de cada equipo, días de descanso y cuotas del mercado que elijas (ganador, total de puntos, mitades, jugadores). Escribe el equipo en inglés o con su apodo (Lakers, Celtics, Knicks…); en «Liga» pon NBA o déjala vacía.
-- **NHL (hockey):** últimos 5 partidos de cada equipo (con el marcador oficial y si se decidió en prórroga o penales), días de descanso y cuotas del mercado que elijas. Los datos salen de la API pública de la NHL (no pide clave). Escribe el equipo en inglés o con su apodo (Bruins, Leafs, Habs, Rangers…); en «Liga» pon NHL o déjala vacía.
-- **MLB (béisbol):** últimos 5 partidos de cada equipo de los últimos 40 días (con las entradas extra), los **abridores probables** cuando la MLB ya los anunció, y cuotas del mercado que elijas. Los datos salen de la API pública de la MLB (no pide clave). Escribe el equipo en inglés o con su apodo (Yankees, Dodgers, Medias Rojas…); en «Liga» pon MLB o déjala vacía. **La MLB está en receso de noviembre a marzo:** en esos meses el bot responde que el equipo no tiene partidos terminados en los últimos 40 días (es normal; justo después de la Serie Mundial puede analizar con datos viejos, avisarlo y limitar la confianza a 25 %) y vuelve a funcionar cuando empieza la temporada.
-- **No incluye** Liga MX, MLS, Libertadores ni otras ligas de fútbol. Tampoco otras ligas de baloncesto (Euroliga, WNBA…), de hockey (KHL…) ni de béisbol (LMB, LIDOM, NPB, KBO, ligas menores…): para esas hace falta `FOOTBALL_API_KEY` (API-Sports, de pago). Si escribes un equipo que no está cubierto, el bot te lo dice con un mensaje claro.
+- **Fútbol de estas 12 competiciones:** Premier League, Championship, La Liga, Bundesliga, Serie A, Ligue 1, Eredivisie, Primeira Liga, Brasileirão, Champions League, Eurocopa y Mundial. **En los menús de la app hoy aparecen 9** (todas menos Brasileirão, Eurocopa y Mundial, que se agregan al menú cuando tengan partidos).
+- **NBA (baloncesto):** últimos 5 partidos de cada equipo, días de descanso y cuotas del mercado que elijas (ganador, total de puntos, mitades, jugadores). Los 30 equipos están en el menú, con su nombre en inglés (Los Angeles Lakers, Boston Celtics…); la liga NBA ya viene elegida.
+- **NHL (hockey):** últimos 5 partidos de cada equipo (con el marcador oficial y si se decidió en prórroga o penales), días de descanso y cuotas del mercado que elijas. Los datos salen de la API pública de la NHL (no pide clave). Los 32 equipos están en el menú (Boston Bruins, Toronto Maple Leafs…); la liga NHL ya viene elegida.
+- **MLB (béisbol):** últimos 5 partidos de cada equipo de los últimos 40 días (con las entradas extra), los **abridores probables** cuando la MLB ya los anunció, y cuotas del mercado que elijas. Los datos salen de la API pública de la MLB (no pide clave). Los 30 equipos están en el menú (New York Yankees, Los Angeles Dodgers…); la liga MLB ya viene elegida. **La MLB está en receso de noviembre a marzo:** en esos meses el bot responde que el equipo no tiene partidos terminados en los últimos 40 días (es normal; justo después de la Serie Mundial puede analizar con datos viejos, avisarlo y limitar la confianza a 25 %) y vuelve a funcionar cuando empieza la temporada.
+- **No incluye** Liga MX, MLS, Libertadores ni otras ligas de fútbol. Tampoco otras ligas de baloncesto (Euroliga, WNBA…), de hockey (KHL…) ni de béisbol (LMB, LIDOM, NPB, KBO, ligas menores…): para esas hace falta `FOOTBALL_API_KEY` (API-Sports, de pago). Por eso los menús solo muestran las ligas que la versión gratis sí cubre.
 - **Receso o liga parada:** si el último partido terminado de un equipo tiene más de 21 días, el bot lo avisa y **limita la confianza a 25 %**, porque esa forma ya no sirve para predecir.
 - **Las cuotas solo aparecen cuando las casas ya publicaron el partido** (normalmente pocos días antes). Si todavía no hay cuotas, el bot analiza solo con la forma y te lo avisa.
 - No incluye lesiones, alineaciones ni el portero titular del hockey.
@@ -161,14 +162,28 @@ Tu bot estará en una URL como: `https://tipsterbot-pro.vercel.app`
 
 ## 🎯 Cómo usarlo
 
-1. Elige **Fútbol** y escribe la liga en «Liga / Competición» (por ejemplo `Premier League`). Con la liga escrita el bot encuentra los equipos con menos consultas. *«Europa League» y «MLS» aparecen como sugerencia, pero no están en la versión gratis.*
-2. Escribe los dos equipos, por ejemplo `Arsenal` y `Chelsea`. Suelen funcionar los nombres comunes (`Man City`, `Spurs`, `Barça`, `Juve`, `PSG`); si uno no se encuentra, prueba el nombre oficial.
+1. Elige el deporte. En **Fútbol**, abre el menú **Liga / Competición** y elige la liga (por ejemplo `Premier League`). En Baloncesto, Béisbol y Hockey la liga (NBA, MLB, NHL) ya viene elegida.
+2. Abre **Equipo Local** y **Equipo Visitante** y elige cada uno de la lista, por ejemplo `Arsenal` y `Chelsea`. Solo salen los equipos de la liga elegida, de la A a la Z; el equipo que ya elegiste en un menú aparece apagado en el otro. Si cambias de liga, los equipos se borran para que elijas de nuevo.
 3. Si pones primero al visitante, el bot acomoda local y visitante según el calendario oficial y te lo avisa.
 4. Elige el **Mercado** que quieres analizar. En los de jugador escribe el nombre (por ejemplo `LeBron James`); en los de totales, hándicap y jugador puedes escribir tu **Línea** (por ejemplo `2.5`) o dejarla vacía para usar la de las casas.
-5. En **Hockey** y **Béisbol** el uso es igual: escribe los dos equipos (`Bruins` y `Maple Leafs`, `Yankees` y `Red Sox`) y deja «Liga» vacía o con NHL / MLB. En los mercados de béisbol del pitcher, escribe el nombre del abridor.
+5. En **Baloncesto**, **Hockey** y **Béisbol** el uso es igual: elige los dos equipos (`Boston Bruins` y `Toronto Maple Leafs`, `New York Yankees` y `Boston Red Sox`). En los mercados de béisbol del pitcher, escribe el nombre del abridor.
 6. Si el mercado no tiene estadísticas gratis (córners, tarjetas, jugadores…), el bot lo avisa, **limita la confianza a 40 %** y no recomienda stake. Puedes pegar tus datos en «Contexto adicional» para que la IA los use, pero la confianza se queda en ese tope porque el bot no puede verificarlos.
 7. Pulsa **↗ Analizar partido ahora**. Verás la forma de cada equipo, las cuotas del mercado (si ya existen) y el pick recomendado.
 8. Al terminar, **← Nuevo análisis** te lleva a la pantalla de inicio con todos los campos en blanco (deporte en Fútbol, mercado inicial).
+
+### Listas de ligas y equipos (los menús)
+
+Las listas salen de un solo archivo, `components/equipos.js`, con los equipos de la **temporada 2026-27**. Ahí están:
+
+- **Fútbol (9 ligas):** Premier League, La Liga, Serie A, Bundesliga, Ligue 1, Champions League, Championship, Eredivisie y Primeira Liga.
+- **NBA (30 equipos), MLB (30) y NHL (32).**
+
+Qué hay que saber:
+
+- **Cada verano** suben y bajan equipos en el fútbol: hay que actualizar esas listas y cambiar `TEMPORADA` dentro del archivo. NBA, MLB y NHL solo cambian si la liga agrega o muda un equipo.
+- El nombre de cada equipo es **exactamente lo que se envía al servidor**, por eso va sin «FC» o «CF» (el servidor lo compara con el nombre oficial y lo reconoce igual).
+- **No están** las ligas que la versión gratis no cubre (MLS, Europa League, Liga MX…) ni las que hoy no tienen partidos (Brasileirão, Eurocopa, Mundial). Cuando vuelvan, se agregan al archivo.
+- Si el bot te dice `No encontré "X"…` con un equipo del menú, avísame cuál era y en qué liga: es solo ajustar su nombre en ese archivo.
 
 ### Historial de análisis
 
@@ -213,7 +228,8 @@ tipsterbot-pwa/
 │   ├── _document.js          ← Meta tags iOS / Android
 │   └── index.js              ← Página principal
 ├── components/
-│   └── TipsterBot.jsx        ← Interfaz completa del bot
+│   ├── TipsterBot.jsx        ← Interfaz completa del bot
+│   └── equipos.js            ← Ligas y equipos de los menús (se actualiza cada verano)
 ├── styles/
 │   └── globals.css           ← Diseño mobile-first
 ├── public/
@@ -266,7 +282,8 @@ tipsterbot-pwa/
 | `Falta la variable FOOTBALL_DATA_TOKEN…` | Vercel no tiene el token | Igual: agrégalo y haz **Redeploy** |
 | `football-data.org 429` | Pasaste de 10 consultas por minuto | Espera un minuto y reintenta |
 | `football-data.org 400` o `403` | Token mal copiado, o ese recurso no está en el plan gratis | Revisa que el token esté completo y sin espacios |
-| `No encontré "X" en los datos gratuitos…` | Equipo mal escrito o fuera de las 12 competiciones | Prueba el nombre en inglés u oficial; Liga MX y MLS no están cubiertas |
+| `No encontré "X" en los datos gratuitos…` | El servidor no reconoce ese equipo del menú (puede pasar si football-data.org lo llama distinto) o es de una liga que no cubre | Avísame el equipo y la liga que elegiste para ajustar su nombre en `components/equipos.js`; Liga MX y MLS no están cubiertas |
+| `Elige la liga.` · `Elige el equipo local y el equipo visitante.` · `Elegiste el mismo equipo…` | Falta algo en los menús | Elige la liga y luego dos equipos distintos |
 | `Gemini 429` | Se acabó la cuota gratis (por minuto o por día) | Espera un minuto; la cuota diaria se renueva a medianoche (hora de California) |
 | `Gemini 400 … API key not valid` o `403` | La clave de Gemini es incorrecta o fue bloqueada | Crea otra en aistudio.google.com/apikey y actualízala en Vercel |
 | `Falta la variable BALLDONTLIE_API_KEY…` | Vercel no tiene la clave de la NBA | Agrégala y haz **Redeploy** |
@@ -279,7 +296,7 @@ tipsterbot-pwa/
 | `The Odds API no tiene cuotas de «…» para este partido` (en las alertas) | Las casas aún no publican ese mercado (pasa seguido con córners, tarjetas y jugadores) | Es normal: el análisis sigue sin cuotas. Prueba más cerca del partido |
 | `«…» puede ser X o Y` (en las alertas) | Hay dos jugadores que se parecen a lo que escribiste | Escribe nombre y apellido |
 | `Sin estadísticas gratuitas de este mercado` | La API gratuita no trae esa estadística | Es normal: la confianza queda en 40 % como máximo y sin stake |
-| `La versión gratis de hockey solo cubre la NHL…` (o de béisbol, la MLB) | Escribiste en «Liga» otra competición (KHL, LIDOM, ligas menores…) | Deja «Liga» vacía o pon NHL / MLB. Para las otras ligas hace falta `FOOTBALL_API_KEY` |
+| `La versión gratis de hockey solo cubre la NHL…` (o de béisbol, la MLB) | Se pidió otra competición (KHL, LIDOM, ligas menores…). Con los menús ya no debería pasar | Para esas ligas hace falta `FOOTBALL_API_KEY` |
 | `La MLB no tiene partidos terminados de … en los últimos 40 días` | Es el receso de la MLB (noviembre a marzo) | Es normal: vuelve a funcionar cuando empieza la temporada |
 | `La NHL no tiene partidos terminados de …` | La temporada de la NHL no ha empezado o el equipo no ha jugado | Es normal fuera de temporada |
 | `Los últimos partidos terminados de … son muy viejos…` (en las alertas) | La liga está en receso o recién terminó la temporada, así que esa «forma reciente» ya no sirve | El análisis sigue, pero con confianza máxima de 25 % |
