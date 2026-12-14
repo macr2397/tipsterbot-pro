@@ -202,8 +202,23 @@ select.inp {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8' fill='none'%3E%3Cpath d='M1 1.5l5 5 5-5' stroke='%239098a8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 16px center;
+  /* un nombre muy largo se corta con «…» en lugar de pasar por debajo de la flecha */
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+/* Celulares muy chicos (320–360 px): un poco menos de margen para que quepan nombres como «Wolverhampton Wanderers». */
+@media (max-width: 360px) {
+  select.inp { padding-left: 13px; padding-right: 38px; background-position: right 12px center; }
 }
 select.inp option { background: var(--surface2); color: var(--t1); }
+/* Menú sin elegir todavía: el texto se ve como el de un campo vacío (gris), igual que un placeholder. */
+select.inp.inp-vacio { color: rgba(144,152,168,0.78); }
+/* Opciones que no se pueden elegir (el aviso «Elige…» y el equipo que ya está en el otro menú). */
+select.inp option:disabled { color: var(--t3); }
+/* Menú apagado mientras no hay liga elegida. */
+select.inp:disabled { opacity: .55; cursor: not-allowed; }
+select.inp:disabled:hover { border-color: var(--bd2); }
 
 /* ─── Selector de deporte ───────────────────────────────────── */
 .chip-row { display: flex; flex-wrap: wrap; gap: 8px; }
