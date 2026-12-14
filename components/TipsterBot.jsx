@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { ligasDe, equiposDe, ligaUnica, etiquetaLiga } from "./equipos";
 
 /* Deportes: los que tienen datos reales (ok) y los que llegarán después. */
 const SPORTS = [
@@ -61,19 +62,7 @@ const MARKETS = {
 };
 const marketOf = (sport, label) => (MARKETS[sport] || MARKETS.Futbol).find(m => m.label === label) || (MARKETS[sport] || MARKETS.Futbol)[0];
 
-const LEAGUES = {
-  Futbol:     ["Premier League","La Liga","Serie A","Bundesliga","Ligue 1","Champions League","Europa League","MLS"],
-  Baloncesto: ["NBA","WNBA","Euroliga","ACB (España)","NCAA","FIBA"],
-  Beisbol:    ["MLB","LMB (México)","LIDOM (Rep. Dominicana)","NPB (Japón)","KBO (Corea)"],
-  Hockey:     ["NHL","KHL","SHL (Suecia)","Liiga (Finlandia)","AHL"]
-};
-
-const EXAMPLES = {
-  Futbol:     ["Manchester City", "Real Madrid"],
-  Baloncesto: ["Los Angeles Lakers", "Boston Celtics"],
-  Beisbol:    ["New York Yankees", "Boston Red Sox"],
-  Hockey:     ["Boston Bruins", "Toronto Maple Leafs"]
-};
+/* Las ligas y los equipos de cada deporte (los menús del formulario) están en ./equipos.js */
 
 /* Qué se anota en cada deporte (la clave es el "deporte" que devuelve el servidor). */
 const UNIT_LABELS = {
@@ -279,14 +268,30 @@ export default function TipsterBot() {
 
   const sportInfo = SPORTS.find(s => s.id === sport) || SPORTS[0];
   const mk = marketOf(sport, market);
+  const ligas   = ligasDe(sport);            // las ligas del deporte elegido
+  const equipos = equiposDe(sport, league);  // los equipos de la liga elegida (vacío mientras no hay liga)
 
-  /* Al cambiar de deporte, mercado y liga se reinician (cada deporte tiene los suyos). */
+  /* Al cambiar de deporte, mercado, liga y equipos se reinician (cada deporte tiene los suyos).
+     Si el deporte tiene una sola liga (NBA, MLB, NHL), ya queda elegida. Volver a tocar el deporte
+     que ya está elegido no borra nada. */
   const pickSport = id => {
+    if (id === sport) return;
     setSport(id);
     setMarket(MARKETS[id][0].label);
-    setLeague("");
+    setLeague(ligaUnica(id));
+    setTeam1("");
+    setTeam2("");
     setPlayer("");
     setLine("");
+    setError("");
+  };
+
+  /* Al cambiar de liga se borran los equipos (cada liga tiene los suyos). */
+  const pickLeague = value => {
+    setLeague(value);
+    setTeam1("");
+    setTeam2("");
+    setError("");
   };
 
   /* Al cambiar de mercado se borran el jugador y la línea (cada mercado usa los suyos). */
@@ -307,7 +312,7 @@ export default function TipsterBot() {
     setError("");
     setSport(DEPORTE_INICIAL);
     setMarket(MARKETS[DEPORTE_INICIAL][0].label);
-    setLeague("");
+    setLeague(ligaUnica(DEPORTE_INICIAL));
     setTeam1("");
     setTeam2("");
     setPlayer("");
@@ -354,7 +359,9 @@ export default function TipsterBot() {
   };
 
   const analyze = async () => {
-    if (!team1.trim() || !team2.trim()) { setError("Introduce ambos equipos."); return; }
+    if (!league) { setError("Elige la liga."); return; }
+    if (!team1 || !team2) { setError("Elige el equipo local y el equipo visitante."); return; }
+    if (team1 === team2) { setError("Elegiste el mismo equipo como local y visitante."); return; }
     if (mk.player && !player.trim()) {
       setError("Escribe el nombre del " + (mk.player === "pitcher" ? "pitcher abridor" : "jugador") + " para analizar «" + mk.label + "».");
       return;
@@ -456,25 +463,30 @@ export default function TipsterBot() {
           {/* Liga */}
           <div className="field-group">
             <label className="lbl" htmlFor="f-liga">Liga / Competición</label>
-            <input id="f-liga" className="inp" value={league} onChange={e => setLeague(e.target.value)}
-              placeholder={"Ej: " + LEAGUES[sport].slice(0, 2).join(", ") + "..."} list="leagues-list"
-              autoComplete="off" spellCheck={false} />
-            <datalist id="leagues-list">
-              {LEAGUES[sport].map(l => <option key={l} value={l} />)}
-            </datalist>
+            <select id="f-liga" className={"inp" + (league ? "" : " inp-vacio")} value={league}
+              onChange={e => pickLeague(e.target.value)}>
+              <option value="" disabled>Elige la liga…</option>
+              {ligas.map(l => <option key={l.liga} value={l.liga}>{etiquetaLiga(l)}</option>)}
+            </select>
           </div>
 
-          {/* Equipos */}
+          {/* Equipos: los de la liga elegida. El que ya es local no se puede elegir de visitante, y al revés. */}
           <div className="two-col">
             <div className="field-group">
               <label className="lbl" htmlFor="f-local">🏠 Equipo Local</label>
-              <input id="f-local" className="inp" value={team1} onChange={e => setTeam1(e.target.value)}
-                placeholder={"Ej: " + EXAMPLES[sport][0]} autoComplete="off" autoCapitalize="words" spellCheck={false} />
+              <select id="f-local" className={"inp" + (team1 ? "" : " inp-vacio")} value={team1} disabled={!league}
+                onChange={e => { setTeam1(e.target.value); setError(""); }}>
+                <option value="" disabled>{league ? "Elige el equipo local…" : "Primero elige la liga"}</option>
+                {equipos.map(t => <option key={t} value={t} disabled={t === team2}>{t}</option>)}
+              </select>
             </div>
             <div className="field-group">
               <label className="lbl" htmlFor="f-visitante">✈️ Equipo Visitante</label>
-              <input id="f-visitante" className="inp" value={team2} onChange={e => setTeam2(e.target.value)}
-                placeholder={"Ej: " + EXAMPLES[sport][1]} autoComplete="off" autoCapitalize="words" spellCheck={false} />
+              <select id="f-visitante" className={"inp" + (team2 ? "" : " inp-vacio")} value={team2} disabled={!league}
+                onChange={e => { setTeam2(e.target.value); setError(""); }}>
+                <option value="" disabled>{league ? "Elige el equipo visitante…" : "Primero elige la liga"}</option>
+                {equipos.map(t => <option key={t} value={t} disabled={t === team1}>{t}</option>)}
+              </select>
             </div>
           </div>
 
