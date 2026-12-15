@@ -2,7 +2,7 @@
 
 Bot de análisis de apuestas deportivas con **datos reales** e **IA**. Funciona como app nativa en **iPhone, Android y Windows** sin App Store ni Play Store.
 
-**Versión 100% gratis** (fútbol, NBA, NHL y MLB): equipos y últimos 5 partidos de **football-data.org** (fútbol), **BALLDONTLIE** (NBA), la API pública de la **NHL** (hockey) y la API pública de la **MLB** (béisbol), cuotas de **The Odds API** y análisis de **Gemini**. No hace falta tarjeta de crédito. Incluye **mercados dedicados** por deporte (1X2, totales, hándicap, córners, tarjetas, jugadores…): cada uno se analiza con sus propias estadísticas y cuotas.
+**Versión 100% gratis** (fútbol, NBA, NFL, NHL y MLB): equipos y últimos 5 partidos de **football-data.org** (fútbol), **BALLDONTLIE** (NBA y NFL), la API pública de la **NHL** (hockey) y la API pública de la **MLB** (béisbol), cuotas de **The Odds API** y análisis de **Gemini**. No hace falta tarjeta de crédito. Incluye **mercados dedicados** por deporte (1X2, totales, hándicap, córners, tarjetas, jugadores…): cada uno se analiza con sus propias estadísticas y cuotas.
 
 ---
 
@@ -21,12 +21,13 @@ Bot de análisis de apuestas deportivas con **datos reales** e **IA**. Funciona 
 
 - **Fútbol de estas 12 competiciones:** Premier League, Championship, La Liga, Bundesliga, Serie A, Ligue 1, Eredivisie, Primeira Liga, Brasileirão, Champions League, Eurocopa y Mundial. **En los menús de la app hoy aparecen 9** (todas menos Brasileirão, Eurocopa y Mundial, que se agregan al menú cuando tengan partidos).
 - **NBA (baloncesto):** últimos 5 partidos de cada equipo, días de descanso y cuotas del mercado que elijas (ganador, total de puntos, mitades, jugadores). Los 30 equipos están en el menú, con su nombre en inglés (Los Angeles Lakers, Boston Celtics…); la liga NBA ya viene elegida.
+- **NFL (fútbol americano):** últimos 5 partidos de cada equipo (con el marcador oficial y si se decidió en prórroga), si llegan de **semana corta** (menos de 6 días) o de **semana libre (bye)**, y cuotas del mercado que elijas: ganador, hándicap (spread), total de puntos y total de puntos de cada equipo. Los datos salen de **BALLDONTLIE** con **la misma clave de la NBA**. En la pantalla el deporte se llama **Americano**: los 32 equipos están en el menú (Kansas City Chiefs, Philadelphia Eagles…) y la liga NFL ya viene elegida. **Entre el Super Bowl (febrero) y el inicio de la temporada (septiembre) no hay partidos:** el bot avisa que la forma es vieja y limita la confianza a 25 %. En las primeras semanas de la temporada, la forma puede mezclar partidos del año pasado (el bot lo avisa).
 - **NHL (hockey):** últimos 5 partidos de cada equipo (con el marcador oficial y si se decidió en prórroga o penales), días de descanso y cuotas del mercado que elijas. Los datos salen de la API pública de la NHL (no pide clave). Los 32 equipos están en el menú (Boston Bruins, Toronto Maple Leafs…); la liga NHL ya viene elegida.
 - **MLB (béisbol):** últimos 5 partidos de cada equipo de los últimos 40 días (con las entradas extra), los **abridores probables** cuando la MLB ya los anunció, y cuotas del mercado que elijas. Los datos salen de la API pública de la MLB (no pide clave). Los 30 equipos están en el menú (New York Yankees, Los Angeles Dodgers…); la liga MLB ya viene elegida. **La MLB está en receso de noviembre a marzo:** en esos meses el bot responde que el equipo no tiene partidos terminados en los últimos 40 días (es normal; justo después de la Serie Mundial puede analizar con datos viejos, avisarlo y limitar la confianza a 25 %) y vuelve a funcionar cuando empieza la temporada.
-- **No incluye** Liga MX, MLS, Libertadores ni otras ligas de fútbol. Tampoco otras ligas de baloncesto (Euroliga, WNBA…), de hockey (KHL…) ni de béisbol (LMB, LIDOM, NPB, KBO, ligas menores…): para esas hace falta `FOOTBALL_API_KEY` (API-Sports, de pago). Por eso los menús solo muestran las ligas que la versión gratis sí cubre.
+- **No incluye** Liga MX, MLS, Libertadores ni otras ligas de fútbol. Tampoco otras ligas de baloncesto (Euroliga, WNBA…), de hockey (KHL…) ni de béisbol (LMB, LIDOM, NPB, KBO, ligas menores…): para esas hace falta `FOOTBALL_API_KEY` (API-Sports, de pago). El fútbol americano solo cubre la **NFL** (ni la NCAA ni la CFL). Por eso los menús solo muestran las ligas que la versión gratis sí cubre.
 - **Receso o liga parada:** si el último partido terminado de un equipo tiene más de 21 días, el bot lo avisa y **limita la confianza a 25 %**, porque esa forma ya no sirve para predecir.
 - **Las cuotas solo aparecen cuando las casas ya publicaron el partido** (normalmente pocos días antes). Si todavía no hay cuotas, el bot analiza solo con la forma y te lo avisa.
-- No incluye lesiones, alineaciones ni el portero titular del hockey.
+- No incluye lesiones, alineaciones, el portero titular del hockey ni el **mariscal de campo titular de la NFL** (en la NFL pesa muchísimo: si sabes de una baja, escríbela en «Contexto adicional» y el bot la toma en cuenta, pero no puede verificarla).
 
 ### Mercados por deporte
 
@@ -38,6 +39,7 @@ En la pantalla eliges el **Mercado** y el bot lo analiza con las estadísticas d
 | Baloncesto (7) | Ganador del partido, total de puntos, ganador 1ra mitad, total de puntos 1ra mitad y, de jugador: puntos, rebotes y bloqueos |
 | Béisbol (7) | Ganador, total de carreras, handicap (run line) y, de jugador: hits, home runs, bases totales y ponches del pitcher abridor |
 | Hockey (7) | Ganador (incluye prórroga y penales), handicap (puck line), total de goles, doble oportunidad (60 min) y, de jugador: remates a puerta, goles y puntos |
+| Americano / NFL (5) | Ganador del partido, hándicap (spread), total de puntos, total de puntos del local y total de puntos del visitante |
 
 Qué datos gratis hay hoy para cada uno:
 
@@ -53,6 +55,8 @@ Qué datos gratis hay hoy para cada uno:
 | NHL: ganador (con prórroga y penales), hándicap (puck line), total de goles, doble oportunidad (60 min) | Sí (el total de goles no cuenta el gol del penal; la doble oportunidad usa el resultado a los 60 minutos) | Sí, cuando las casas ya publicaron el partido |
 | NHL: jugador (remates a puerta, goles, puntos) | No | Si la casa lo publica (casas de EE. UU.) |
 | MLB: ganador, total de carreras, hándicap (run line) | Sí (incluye las entradas extra) | Sí, cuando las casas ya publicaron el partido |
+| NFL: ganador, hándicap (spread), total de puntos | Sí (incluye la prórroga; el hándicap se compara con los márgenes de los últimos 5 partidos) | Sí, cuando las casas ya publicaron el partido. El bot busca cuotas solo si el partido es en los próximos 9 días |
+| NFL: total de puntos del local o del visitante | Sí (lo que anota ese equipo contra lo que recibe su rival) | Si la casa lo publica (casas de EE. UU.; usa `ODDS_PROPS_REGIONS`, por defecto `us`). Gasta 1 crédito solo si hay cuotas |
 | MLB: jugador (hits, home runs, bases totales, ponches del abridor) | No (solo se muestran los abridores probables) | Si la casa lo publica (casas de EE. UU.) |
 
 **Cuando un mercado no tiene estadísticas gratis**, el bot igual lo analiza, pero **limita la confianza a 40 % y no da stake** (si los datos son incompletos, el tope es 60 %). Los mercados de jugador, córners, tarjetas, etc. ya están preparados: cuando se conecte una API de pago con esas estadísticas, se llenarán sin cambiar la pantalla.
@@ -64,7 +68,7 @@ Qué datos gratis hay hoy para cada uno:
 | Servicio | Límite gratis |
 |----------|---------------|
 | football-data.org | 10 consultas por minuto |
-| BALLDONTLIE (NBA) | 5 consultas por minuto (un análisis usa 2; si repites el mismo partido, el bot guarda los datos 5 minutos) |
+| BALLDONTLIE (NBA y NFL) | 5 consultas por minuto en total (un análisis usa 2; si repites el mismo partido, el bot guarda los datos 5 minutos) |
 | API de la NHL y API de la MLB | Sin clave ni límite publicado. Un análisis hace 2 consultas por deporte (una por equipo) y el bot guarda los datos 5 minutos. Son APIs públicas, **solo para uso personal** (ver «Uso de los datos») |
 | The Odds API | 500 créditos al mes. Un análisis gasta 1 crédito por cada región configurada (1 por defecto); los mercados adicionales (córners, tarjetas, 1er tiempo, mitades, jugadores) solo gastan si hay cuotas de ese partido. Se renuevan el día 1 |
 | Gemini | Cuota diaria y por minuto que cambia según el modelo (la ves en Google AI Studio). Si el primer modelo se agota, el bot prueba automáticamente un segundo. |
@@ -80,7 +84,7 @@ Qué datos gratis hay hoy para cada uno:
 1. **Gemini** (la IA): entra a **https://aistudio.google.com/apikey** con tu cuenta de Google → **Create API key** → copia la clave.
 2. **football-data.org** (equipos y partidos): regístrate en **https://www.football-data.org/client/register**. El token te llega por correo (si lo pierdes, en la página de login usa *Forgot your token? Resend it*).
 3. **The Odds API** (cuotas): entra a **https://the-odds-api.com**, pide la clave del plan gratis y te llega por correo.
-4. **BALLDONTLIE** (solo si quieres analizar la **NBA**): regístrate gratis en **https://app.balldontlie.io** y copia tu clave del panel.
+4. **BALLDONTLIE** (solo si quieres analizar la **NBA** o la **NFL**; es la misma clave para las dos): regístrate gratis en **https://app.balldontlie.io** y copia tu clave del panel. Si la NFL te da error `401`, entra al panel y revisa que la **NFL** esté activa en tu cuenta (el plan gratis incluye equipos y partidos).
 
 > Guarda las claves en un lugar privado. **Nunca las pegues en el chat, en GitHub, en capturas de pantalla ni en `.env.example`.**
 
@@ -115,7 +119,7 @@ git push -u origin main
 | `GEMINI_API_KEY` | tu clave de Gemini | Sí |
 | `FOOTBALL_DATA_TOKEN` | tu token de football-data.org | Sí |
 | `ODDS_API_KEY` | tu clave de The Odds API | Recomendada (sin ella no hay cuotas) |
-| `BALLDONTLIE_API_KEY` | tu clave de balldontlie.io | Solo para la NBA |
+| `BALLDONTLIE_API_KEY` | tu clave de balldontlie.io | Solo para la NBA y la NFL (es la misma clave) |
 
 5. Clic en **"Deploy"** → listo en 2 minutos
 
@@ -129,11 +133,11 @@ Tu bot estará en una URL como: `https://tipsterbot-pro.vercel.app`
 |--------|----------------|
 | `GEMINI_MODEL` | Modelo(s) de Gemini separados por coma. Por defecto: `gemini-3.8-flash,gemini-3.5-flash-lite` |
 | `ODDS_REGIONS` | Regiones de casas de apuestas para los mercados normales (por defecto `eu`; cada región extra gasta más créditos) |
-| `ODDS_PROPS_REGIONS` | Regiones para los mercados de jugador y los de mitad de baloncesto (por defecto `us`, donde las casas los publican; cada región extra gasta más créditos) |
+| `ODDS_PROPS_REGIONS` | Regiones para los mercados de jugador, los de mitad de baloncesto y el total de puntos de cada equipo de la NFL (por defecto `us`, donde las casas los publican; cada región extra gasta más créditos) |
 | `APP_TIMEZONE` | Zona horaria de las horas que muestra el bot (por defecto `America/Tegucigalpa`) |
 | `ANTHROPIC_API_KEY` | Usar **Claude** en lugar de Gemini (requiere saldo en console.anthropic.com). Si están las dos claves, manda Gemini |
 | `AI_PROVIDER` | `gemini` o `claude`: fuerza una de las dos cuando están las dos claves |
-| `FOOTBALL_API_KEY` | Clave de API-Football / API-Sports (de pago). **Ya no hace falta para la NBA, la NHL ni la MLB.** Sirve para fútbol alternativo y para las ligas que la versión gratis no cubre (KHL, LMB, LIDOM, Euroliga…). Si la API gratis de la NHL o la MLB falla y tienes esta clave, el bot usa API-Sports como respaldo |
+| `FOOTBALL_API_KEY` | Clave de API-Football / API-Sports (de pago). **Ya no hace falta para la NBA, la NFL, la NHL ni la MLB.** Sirve para fútbol alternativo y para las ligas que la versión gratis no cubre (KHL, LMB, LIDOM, Euroliga…). Si la API gratis de la NHL o la MLB falla y tienes esta clave, el bot usa API-Sports como respaldo |
 
 ---
 
@@ -162,11 +166,11 @@ Tu bot estará en una URL como: `https://tipsterbot-pro.vercel.app`
 
 ## 🎯 Cómo usarlo
 
-1. Elige el deporte. En **Fútbol**, abre el menú **Liga / Competición** y elige la liga (por ejemplo `Premier League`). En Baloncesto, Béisbol y Hockey la liga (NBA, MLB, NHL) ya viene elegida.
+1. Elige el deporte. En **Fútbol**, abre el menú **Liga / Competición** y elige la liga (por ejemplo `Premier League`). En Baloncesto, Béisbol, Hockey y Americano la liga (NBA, MLB, NHL, NFL) ya viene elegida.
 2. Abre **Equipo Local** y **Equipo Visitante** y elige cada uno de la lista, por ejemplo `Arsenal` y `Chelsea`. Solo salen los equipos de la liga elegida, de la A a la Z; el equipo que ya elegiste en un menú aparece apagado en el otro. Si cambias de liga, los equipos se borran para que elijas de nuevo.
 3. Si pones primero al visitante, el bot acomoda local y visitante según el calendario oficial y te lo avisa.
 4. Elige el **Mercado** que quieres analizar. En los de jugador escribe el nombre (por ejemplo `LeBron James`); en los de totales, hándicap y jugador puedes escribir tu **Línea** (por ejemplo `2.5`) o dejarla vacía para usar la de las casas.
-5. En **Baloncesto**, **Hockey** y **Béisbol** el uso es igual: elige los dos equipos (`Boston Bruins` y `Toronto Maple Leafs`, `New York Yankees` y `Boston Red Sox`). En los mercados de béisbol del pitcher, escribe el nombre del abridor.
+5. En **Baloncesto**, **Hockey**, **Béisbol** y **Americano** el uso es igual: elige los dos equipos (`Boston Bruins` y `Toronto Maple Leafs`, `New York Yankees` y `Boston Red Sox`, `Kansas City Chiefs` y `Philadelphia Eagles`). En los mercados de béisbol del pitcher, escribe el nombre del abridor. En el **hándicap (spread) de la NFL** la línea es la del local: `-3.5` si el local da 3.5 puntos.
 6. Si el mercado no tiene estadísticas gratis (córners, tarjetas, jugadores…), el bot lo avisa, **limita la confianza a 40 %** y no recomienda stake. Puedes pegar tus datos en «Contexto adicional» para que la IA los use, pero la confianza se queda en ese tope porque el bot no puede verificarlos.
 7. Pulsa **↗ Analizar partido ahora**. Verás la forma de cada equipo, las cuotas del mercado (si ya existen) y el pick recomendado.
 8. Al terminar, **← Nuevo análisis** te lleva a la pantalla de inicio con todos los campos en blanco (deporte en Fútbol, mercado inicial).
@@ -176,11 +180,11 @@ Tu bot estará en una URL como: `https://tipsterbot-pro.vercel.app`
 Las listas salen de un solo archivo, `components/equipos.js`, con los equipos de la **temporada 2026-27**. Ahí están:
 
 - **Fútbol (9 ligas):** Premier League, La Liga, Serie A, Bundesliga, Ligue 1, Champions League, Championship, Eredivisie y Primeira Liga.
-- **NBA (30 equipos), MLB (30) y NHL (32).**
+- **NBA (30 equipos), NFL (32), MLB (30) y NHL (32).**
 
 Qué hay que saber:
 
-- **Cada verano** suben y bajan equipos en el fútbol: hay que actualizar esas listas y cambiar `TEMPORADA` dentro del archivo. NBA, MLB y NHL solo cambian si la liga agrega o muda un equipo.
+- **Cada verano** suben y bajan equipos en el fútbol: hay que actualizar esas listas y cambiar `TEMPORADA` dentro del archivo. NBA, NFL, MLB y NHL solo cambian si la liga agrega o muda un equipo.
 - El nombre de cada equipo es **exactamente lo que se envía al servidor**, por eso va sin «FC» o «CF» (el servidor lo compara con el nombre oficial y lo reconoce igual).
 - **No están** las ligas que la versión gratis no cubre (MLS, Europa League, Liga MX…) ni las que hoy no tienen partidos (Brasileirão, Eurocopa, Mundial). Cuando vuelvan, se agregan al archivo.
 - Si el bot te dice `No encontré "X"…` con un equipo del menú, avísame cuál era y en qué liga: es solo ajustar su nombre en ese archivo.
@@ -223,7 +227,7 @@ npm run dev
 tipsterbot-pwa/
 ├── pages/
 │   ├── api/
-│   │   └── analyze.js        ← Backend: football-data.org / BALLDONTLIE / NHL / MLB + The Odds API + Gemini (keys seguras)
+│   │   └── analyze.js        ← Backend: football-data.org / BALLDONTLIE (NBA y NFL) / NHL / MLB + The Odds API + Gemini (keys seguras)
 │   ├── _app.js               ← Registra el Service Worker
 │   ├── _document.js          ← Meta tags iOS / Android
 │   └── index.js              ← Página principal
@@ -265,7 +269,7 @@ tipsterbot-pwa/
 |---------|------|-------|
 | Vercel | Free tier | $0/mes |
 | football-data.org | Free (12 competiciones, 10 consultas/min) | $0/mes |
-| BALLDONTLIE (NBA) | Plan gratis (5 consultas/min) | $0/mes |
+| BALLDONTLIE (NBA y NFL) | Plan gratis (5 consultas/min) | $0/mes |
 | API de la NHL y de la MLB | Públicas, sin clave (uso personal) | $0/mes |
 | The Odds API | Plan gratis (500 créditos/mes) | $0/mes |
 | Gemini (Google AI Studio) | Nivel gratuito (con límites diarios) | $0/mes |
@@ -286,10 +290,14 @@ tipsterbot-pwa/
 | `Elige la liga.` · `Elige el equipo local y el equipo visitante.` · `Elegiste el mismo equipo…` | Falta algo en los menús | Elige la liga y luego dos equipos distintos |
 | `Gemini 429` | Se acabó la cuota gratis (por minuto o por día) | Espera un minuto; la cuota diaria se renueva a medianoche (hora de California) |
 | `Gemini 400 … API key not valid` o `403` | La clave de Gemini es incorrecta o fue bloqueada | Crea otra en aistudio.google.com/apikey y actualízala en Vercel |
-| `Falta la variable BALLDONTLIE_API_KEY…` | Vercel no tiene la clave de la NBA | Agrégala y haz **Redeploy** |
-| `BALLDONTLIE 401…` | La clave de la NBA está mal copiada | Cópiala de nuevo desde app.balldontlie.io, sin espacios, y actualízala en Vercel |
+| `Falta la variable BALLDONTLIE_API_KEY…` | Vercel no tiene la clave de BALLDONTLIE (la de la NBA y la NFL) | Agrégala y haz **Redeploy** |
+| `BALLDONTLIE 401…` | La clave está mal copiada o, en la NFL, tu cuenta de BALLDONTLIE no tiene la NFL activa | Cópiala de nuevo desde app.balldontlie.io, sin espacios, y actualízala en Vercel. Para la NFL, revisa también en el panel que la NFL esté activa |
 | `BALLDONTLIE 429…` | Pasaste de 5 consultas por minuto | Espera un minuto y reintenta |
-| `BALLDONTLIE no tiene partidos terminados…` | El equipo no jugó en los últimos 40 días (fuera de temporada) | Es normal en el receso; prueba con otro equipo |
+| `BALLDONTLIE no tiene partidos terminados…` | El equipo no jugó en los últimos 40 días (NBA, fuera de temporada) | Es normal en el receso; prueba con otro equipo |
+| `BALLDONTLIE no tiene partidos terminados de … en las temporadas …` | NFL: el equipo no tiene partidos terminados en la temporada actual ni en la anterior | Es raro; avísame con el mensaje completo |
+| `La versión gratis de fútbol americano solo cubre la NFL…` | Se pidió otra liga (NCAA, CFL…) | No hay respaldo de pago para esas ligas. Con los menús no debería pasar |
+| `Los últimos partidos terminados de … son muy viejos…` (en las alertas) | NFL: es el receso (entre el Super Bowl y septiembre) | Es normal: la confianza queda en 25 % como máximo |
+| `La forma mezcla partidos de la temporada pasada…` (en las alertas) | NFL: estamos en las primeras semanas de la temporada | Es normal: el bot lo tiene en cuenta |
 | `Sin cuotas. The Odds API 401…` (en las alertas) | Clave inválida o se acabaron los 500 créditos del mes | Revisa `ODDS_API_KEY`; el análisis sigue funcionando sin cuotas |
 | `Escribe el nombre del jugador…` | Los mercados de jugador necesitan el nombre | Escríbelo (por ejemplo `LeBron James`) y vuelve a analizar |
 | `La línea debe ser un número…` | La línea tiene letras o un formato raro | Usa solo números, con punto o coma: `2.5` o `-0.5` |
