@@ -7,10 +7,10 @@ const SPORTS = [
   { id: "Baloncesto", emoji: "🏀", ok: true  },
   { id: "Beisbol",    emoji: "⚾", ok: true  },
   { id: "Hockey",     emoji: "🏒", ok: true  },
+  { id: "Americano",  emoji: "🏈", ok: true  },
   { id: "Tenis",      emoji: "🎾", ok: false },
   { id: "Rugby",      emoji: "🏉", ok: false },
-  { id: "MMA/UFC",    emoji: "🥊", ok: false },
-  { id: "Americano",  emoji: "🏈", ok: false }
+  { id: "MMA/UFC",    emoji: "🥊", ok: false }
 ];
 
 /* Mercados de cada deporte. El nombre (label) tiene que ser IGUAL al que usa el servidor (pages/api/analyze.js).
@@ -58,6 +58,13 @@ const MARKETS = {
     { label: "Jugador: Remates a puerta", player: true, playerEx: "Auston Matthews", line: "2.5", sinDatos: SIN_JUGADOR },
     { label: "Jugador: Goles",            player: true, playerEx: "Auston Matthews", line: "0.5", sinDatos: SIN_JUGADOR },
     { label: "Jugador: Puntos",           player: true, playerEx: "Auston Matthews", line: "0.5", sinDatos: SIN_JUGADOR }
+  ],
+  Americano: [
+    { label: "Ganador del partido", hint: "Incluye la prórroga (overtime)." },
+    { label: "Hándicap (spread)", line: "-3.5", neg: true, hint: "La línea es la del equipo local: -3.5 si el local da 3.5 puntos, +3.5 si los recibe. Los márgenes de 3 y de 7 puntos son los que más pesan." },
+    { label: "Total de puntos (Over/Under)", line: "44.5" },
+    { label: "Total de puntos del local (Over/Under)", line: "23.5", hint: "Solo los puntos que anota el equipo local. Casi solo las casas de EE. UU. ofrecen este mercado." },
+    { label: "Total de puntos del visitante (Over/Under)", line: "20.5", hint: "Solo los puntos que anota el equipo visitante. Casi solo las casas de EE. UU. ofrecen este mercado." }
   ]
 };
 const marketOf = (sport, label) => (MARKETS[sport] || MARKETS.Futbol).find(m => m.label === label) || (MARKETS[sport] || MARKETS.Futbol)[0];
@@ -69,7 +76,8 @@ const UNIT_LABELS = {
   futbol:     ["Goles anotados",    "Goles recibidos"],
   baloncesto: ["Puntos anotados",   "Puntos recibidos"],
   hockey:     ["Goles anotados",    "Goles recibidos"],
-  beisbol:    ["Carreras anotadas", "Carreras recibidas"]
+  beisbol:    ["Carreras anotadas", "Carreras recibidas"],
+  americano:  ["Puntos anotados",   "Puntos recibidos"]
 };
 
 const COL_NAMES = {

@@ -4,14 +4,14 @@
    De aquí salen las listas desplegables «Liga / Competición», «Equipo Local» y «Equipo Visitante».
 
    • Solo están las ligas que los datos gratuitos del servidor sí cubren (pages/api/analyze.js):
-     football-data.org (fútbol), BALLDONTLIE (NBA), la API de la NHL y la API de la MLB.
+     football-data.org (fútbol), BALLDONTLIE (NBA y NFL), la API de la NHL y la API de la MLB.
    • El nombre de cada equipo es EXACTAMENTE lo que se envía al servidor. Por eso van sin «FC», «CF», etc.:
      el servidor los compara con los nombres oficiales de esas APIs y ya los reconoce así.
    • Cada lista va ordenada de la A a la Z.
    • «liga» es lo que se envía como liga; «detalle» solo se muestra en el menú.
 
    ➜ CADA VERANO (cuando suben y bajan equipos) hay que actualizar las listas de FÚTBOL y cambiar TEMPORADA.
-     NBA, NHL y MLB solo cambian si la liga agrega o muda un equipo.
+     NBA, NFL, NHL y MLB solo cambian si la liga agrega o muda un equipo.
    ══════════════════════════════════════════════════════════════════════════════ */
 
 export const TEMPORADA = "2026-27";
@@ -143,6 +143,21 @@ export const LIGAS = {
         "Winnipeg Jets"
       ]
     }
+  ],
+
+  Americano: [
+    {
+      // Los nombres son los oficiales de BALLDONTLIE (ciudad + apodo). Los 32 equipos, de la A a la Z.
+      liga: "NFL",
+      equipos: [
+        "Arizona Cardinals", "Atlanta Falcons", "Baltimore Ravens", "Buffalo Bills", "Carolina Panthers", "Chicago Bears",
+        "Cincinnati Bengals", "Cleveland Browns", "Dallas Cowboys", "Denver Broncos", "Detroit Lions", "Green Bay Packers",
+        "Houston Texans", "Indianapolis Colts", "Jacksonville Jaguars", "Kansas City Chiefs", "Las Vegas Raiders",
+        "Los Angeles Chargers", "Los Angeles Rams", "Miami Dolphins", "Minnesota Vikings", "New England Patriots",
+        "New Orleans Saints", "New York Giants", "New York Jets", "Philadelphia Eagles", "Pittsburgh Steelers",
+        "San Francisco 49ers", "Seattle Seahawks", "Tampa Bay Buccaneers", "Tennessee Titans", "Washington Commanders"
+      ]
+    }
   ]
 };
 
@@ -155,7 +170,7 @@ export const equiposDe = (deporte, liga) => {
   return l ? l.equipos : [];
 };
 
-/* Si el deporte tiene una sola liga (NBA, MLB, NHL) se elige sola; si tiene varias, hay que elegirla. */
+/* Si el deporte tiene una sola liga (NBA, MLB, NHL, NFL) se elige sola; si tiene varias, hay que elegirla. */
 export const ligaUnica = deporte => {
   const todas = ligasDe(deporte);
   return todas.length === 1 ? todas[0].liga : "";
