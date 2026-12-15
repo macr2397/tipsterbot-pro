@@ -4,6 +4,7 @@
 //   1. Busca los dos equipos y sus últimos 5 partidos.
 //        • Fútbol GRATIS  → football-data.org (variable FOOTBALL_DATA_TOKEN)
 //        • NBA GRATIS     → BALLDONTLIE (variable BALLDONTLIE_API_KEY)
+//        • NFL GRATIS     → BALLDONTLIE NFL (la misma variable BALLDONTLIE_API_KEY)
 //        • NHL y MLB GRATIS → APIs oficiales abiertas de la NHL y la MLB (no piden clave)
 //        • Fútbol / otros → API-Sports (API-Football, API-Basketball, API-Hockey, API-Baseball)
 //   2. Si hay un partido próximo entre ambos, trae las cuotas
@@ -156,6 +157,20 @@ const SPORTS = {
       "En béisbol no hay empates y el lanzador abridor es el factor más importante, pero NO viene en los datos: " +
       "menciónalo siempre en 'alertas' y no supongas quién lanza. Cinco partidos dicen poco de la calidad real de un equipo.",
     altEjemplo: "Más de 8.5 carreras totales"
+  },
+  // Fútbol americano (NFL). Solo con los datos gratis de BALLDONTLIE: no hay API-Sports de respaldo para este deporte.
+  americano: {
+    key: "americano", nombre: "fútbol americano (NFL)", provider: "BALLDONTLIE",
+    unidad: "Puntos", unidadKey: "puntos", sinEmpates: true,
+    mercadoDefault: "Ganador del partido",
+    ejemplos: '"Kansas City Chiefs", "Philadelphia Eagles"',
+    maxConf: 65,
+    nota:
+      "En la NFL se juega un solo partido por semana (17 en toda la temporada), así que cada resultado pesa mucho y hay muchísima varianza: " +
+      "un solo partido malo o una derrota por un gol de campo cambian la lectura. Los puntos llegan en bloques de 3 (gol de campo) y 7 " +
+      "(touchdown con punto extra), y por eso importan mucho los márgenes de 3 y de 7 en el hándicap. Los empates existen pero son rarísimos. " +
+      "La ventaja de local existe, pero es pequeña. Lo que más mueve un partido (el mariscal de campo titular y las lesiones) NO viene en los datos.",
+    altEjemplo: "Más de 44.5 puntos totales"
   }
 };
 
@@ -164,7 +179,9 @@ const SPORT_NAMES = {
   "baloncesto": "baloncesto", "basquetbol": "baloncesto", "basquet": "baloncesto",
   "basket": "baloncesto", "basketball": "baloncesto",
   "beisbol": "beisbol", "baseball": "beisbol",
-  "hockey": "hockey", "hockey sobre hielo": "hockey", "ice hockey": "hockey"
+  "hockey": "hockey", "hockey sobre hielo": "hockey", "ice hockey": "hockey",
+  "americano": "americano", "futbol americano": "americano", "football americano": "americano",
+  "american football": "americano", "nfl": "americano"
 };
 
 // Sin deporte (llamadas antiguas) se asume fútbol. null = deporte todavía no disponible.
@@ -427,6 +444,38 @@ const MARKETS = {
       rules: "Puntos del jugador = goles + asistencias; si no juega, la mayoría de las casas anulan la apuesta. Línea habitual: 0.5 o 1.5.",
       pick: "Jugador más de 0.5 puntos", alt: "Jugador más de 1.5 puntos"
     }
+  ],
+  americano: [
+    {
+      id: "ganador", label: "Ganador del partido", kind: "winner2", cols: ["1", "2"],
+      odds: { src: "board", key: "h2h" }, aliases: [],
+      rules: "Quién gana el partido; cuenta la prórroga si la hay. Si el partido terminara empatado (es rarísimo: pasa si siguen igualados al acabar la prórroga), la mayoría de las casas devuelven la apuesta.",
+      pick: "Gana el local (1)", alt: "Más de 44.5 puntos totales"
+    },
+    {
+      id: "handicap", label: "Hándicap (spread)", kind: "handicap", stat: "puntos", cols: ["1", "2"],
+      odds: { src: "board", key: "spreads" }, aliases: ["handicap", "spread", "handicap spread"],
+      rules: "Spread: al favorito se le restan puntos y al otro se le suman, prórroga incluida. La «línea» es la del local: -3.5 significa que el local da 3.5 puntos (para ganar la apuesta tiene que ganar por 4 o más) y +3.5 que los recibe; el visitante tiene la línea contraria. Los márgenes más importantes son 3 (gol de campo) y 7 (touchdown).",
+      pick: "Local -3.5 (spread)", alt: "Visitante +3.5 (spread)"
+    },
+    {
+      id: "puntos", label: "Total de puntos (Over/Under)", kind: "total", stat: "puntos", autoStep: 3, cols: OU,
+      odds: { src: "board", key: "totals" }, aliases: ["total de puntos"],
+      rules: "Puntos de los dos equipos sumados, prórroga incluida. En la NFL la línea suele estar entre 38 y 55.",
+      pick: "Más de 44.5 puntos totales", alt: "Menos de 47.5 puntos totales"
+    },
+    {
+      id: "puntos_local", label: "Total de puntos del local (Over/Under)", kind: "total", team: "home", stat: "puntos", autoStep: 3, cols: OU,
+      odds: { src: "event", key: "team_totals", props: true }, aliases: [],
+      rules: "Puntos que anota SOLO el equipo local, prórroga incluida (no se suman los del rival). En la NFL la línea de un equipo suele estar entre 16 y 32.",
+      pick: "Local más de 23.5 puntos", alt: "Local menos de 26.5 puntos"
+    },
+    {
+      id: "puntos_visit", label: "Total de puntos del visitante (Over/Under)", kind: "total", team: "away", stat: "puntos", autoStep: 3, cols: OU,
+      odds: { src: "event", key: "team_totals", props: true }, aliases: [],
+      rules: "Puntos que anota SOLO el equipo visitante, prórroga incluida (no se suman los del rival). En la NFL la línea de un equipo suele estar entre 16 y 32.",
+      pick: "Visitante más de 20.5 puntos", alt: "Visitante menos de 23.5 puntos"
+    }
   ]
 };
 
@@ -524,6 +573,49 @@ function statTotal(mk, rows1, rows2, line) {
       lineas_analizadas: lines,
       local: blk(s1),
       visitante: blk(s2)
+    }
+  };
+}
+
+// Total de UN equipo (el local o el visitante): lo que ese equipo anota en sus últimos partidos y lo que recibe su rival.
+// names = [nombre del local, nombre del visitante].
+function statTeamTotal(mk, rows1, rows2, line, names) {
+  const def = STAT_DEFS[mk.stat];
+  const home = mk.team !== "away";
+  const own = seriesOf(home ? rows1 : rows2, def);
+  const opp = seriesOf(home ? rows2 : rows1, def);
+  if (Math.min(own.length, opp.length) < MIN_ROWS) return { datos: "sin_datos", nota: def.falta || "No hay datos de este mercado.", est: null };
+  const [homeName, awayName] = names && names.length === 2 ? names : ["el local", "el visitante"];
+  const name = home ? homeName : awayName;
+  const rival = home ? awayName : homeName;
+  const proj = (avgOf(own, "f") + avgOf(opp, "c")) / 2;
+  const lines = lineSet(mk, line, proj);
+  const scored = own.map(x => x.f);
+  const allowed = opp.map(x => x.c);
+  const full = Math.min(own.length, opp.length) >= Math.min(rows1.length, rows2.length);
+  return {
+    datos: full ? "completos" : "parciales",
+    nota: full ? null : "Algunos de los últimos partidos no traen este dato (" + def.nombre + "): la muestra es más pequeña.",
+    proj: round1(proj),
+    est: {
+      estadistica: def.nombre + " que anota SOLO " + name + " (" + (home ? "local" : "visitante") + "), sin contar los del rival",
+      proyeccion_simple: round1(proj),
+      como_se_calcula_la_proyeccion: "promedio de (lo que anota " + name + " + lo que recibe " + rival + ")",
+      lineas_analizadas: lines,
+      anotados_por_el_equipo: {
+        equipo: name,
+        partidos_con_dato: scored.length,
+        por_partido_mas_reciente_primero: scored,
+        promedio: round1(scored.reduce((a, b) => a + b, 0) / scored.length),
+        partidos_con_mas_de: overCounts(scored, lines)
+      },
+      recibidos_por_el_rival: {
+        equipo: rival,
+        partidos_con_dato: allowed.length,
+        por_partido_mas_reciente_primero: allowed,
+        promedio: round1(allowed.reduce((a, b) => a + b, 0) / allowed.length),
+        partidos_con_mas_de: overCounts(allowed, lines)
+      }
     }
   };
 }
@@ -709,10 +801,11 @@ const LINE_ORIGIN = {
 
 // Todo lo que la IA necesita saber del mercado elegido. Nunca lanza error.
 function marketStats(mk, ctx) {
-  const { rows1, rows2, line, lineSrc, player, jugadorResuelto, jugadorData } = ctx;
+  const { rows1, rows2, line, lineSrc, player, jugadorResuelto, jugadorData, names } = ctx;
   let r;
   try {
-    if (mk.kind === "total") r = statTotal(mk, rows1, rows2, line);
+    if (mk.kind === "total" && mk.team) r = statTeamTotal(mk, rows1, rows2, line, names);
+    else if (mk.kind === "total") r = statTotal(mk, rows1, rows2, line);
     else if (mk.kind === "handicap") r = statHandicap(mk, rows1, rows2, line);
     else if (mk.kind === "winner2" || mk.kind === "winner3") r = statWinner(mk, rows1, rows2);
     else if (mk.kind === "winner_h1") r = statWinnerH1(mk, rows1, rows2);
@@ -725,7 +818,7 @@ function marketStats(mk, ctx) {
   }
   const hasLine = mk.kind === "total" || mk.kind === "handicap" || mk.kind === "prop";
   const shownLine = hasLine ? (line !== null && line !== undefined ? line : null) : null;
-  const payload = { nombre: mk.label, tipo: KIND_ES[mk.kind], reglas: mk.rules };
+  const payload = { nombre: mk.label, tipo: mk.team ? "total de puntos de UN equipo (más / menos)" : KIND_ES[mk.kind], reglas: mk.rules };
   if (mk.kind === "prop") payload.jugador = jugadorResuelto || player || null;
   if (hasLine) {
     payload.linea = shownLine;
@@ -1683,6 +1776,36 @@ function totalsFromEvent(ev, key, wantLine) {
   return pickLine(byBook, ["MAS", "MENOS"], wantLine, true);
 }
 
+// Total de puntos de UN equipo (team_totals). Cada resultado trae el equipo, Over/Under y la línea (point). La API pone el equipo
+// en «description» y Over/Under en «name»; por si viniera al revés, se aceptan las dos formas.
+// which = "home" | "away"; side = quién es el local y quién el visitante (como en el hándicap).
+function teamTotalsFromEvent(ev, key, which, side, wantLine) {
+  const mine = which === "away" ? side.s2 : side.s1;
+  const other = which === "away" ? side.s1 : side.s2;
+  const byBook = {};
+  for (const bm of ev.bookmakers || []) {
+    const mk = marketOf(bm, key);
+    if (!mk) continue;
+    const pts = {};
+    for (const oc of mk.outcomes || []) {
+      const price = priceOf(oc);
+      const point = pointOf(oc);
+      if (!oc || price === null || point === null) continue;
+      let col = overUnder(oc.name);
+      let who = oc.description;
+      if (!col) {
+        col = overUnder(oc.description);
+        who = oc.name;
+      }
+      if (!col || !who) continue;
+      if (mine(who) < side.min || mine(who) <= other(who)) continue; // tiene que ser ESTE equipo, no su rival
+      (pts[point] = pts[point] || {})[col] = price;
+    }
+    if (Object.keys(pts).length) byBook[bookOf(bm)] = pts;
+  }
+  return pickLine(byBook, ["MAS", "MENOS"], wantLine, true);
+}
+
 // Hándicap: la línea es la del LOCAL (-1.5 = el local da 1.5); el visitante tiene la contraria.
 function spreadsFromEvent(ev, key, side, wantLine) {
   const byBook = {};
@@ -1941,7 +2064,8 @@ async function marketOdds(mk, ctx) {
   }
 
   let r;
-  if (mk.kind === "total") r = totalsFromEvent(got.ev, o.key, ctx.line);
+  if (mk.kind === "total" && mk.team) r = teamTotalsFromEvent(got.ev, o.key, mk.team, ctx.side, ctx.line);
+  else if (mk.kind === "total") r = totalsFromEvent(got.ev, o.key, ctx.line);
   else if (mk.kind === "handicap") r = spreadsFromEvent(got.ev, o.key, ctx.side, ctx.line);
   else if (mk.kind === "btts") r = bttsFromEvent(got.ev, o.key);
   else if (mk.kind === "dc") r = mk.ref3 ? h2hFromEvent(got.ev, o.key, ctx.side) : dcFromEvent(got.ev, o.key, ctx.side);
@@ -2522,6 +2646,7 @@ async function loadOther(cfg, { team1, team2, league }) {
      (basketball_nba). Pedir el tablero de la NBA cuesta 1 crédito. Sin ODDS_API_KEY no hay cuotas.        */
 
 const BDL_BASE = "https://api.balldontlie.io/v1";
+const NFL_BASE = "https://api.balldontlie.io/nfl/v1"; // la NFL usa la misma clave, en otra dirección
 const NBA_ODDS_KEY = "basketball_nba";
 const ET_TZ = "America/New_York"; // BALLDONTLIE fecha los partidos en hora del Este de EE. UU.
 const NBA_DAYS_BACK = 40;
@@ -2537,11 +2662,14 @@ function wantsNba(leagueText) {
 
 /* ── Cliente BALLDONTLIE ────────────────────────────────────────────── */
 
-function bdlError(status, body) {
+function bdlError(status, body, base) {
   const raw = body && (body.error || body.message);
   const detail = typeof raw === "string" ? raw.slice(0, 160) : "";
   let hint = "";
-  if (status === 401 || status === 403)
+  if ((status === 401 || status === 403) && base === NFL_BASE)
+    hint = "BALLDONTLIE no dejó consultar la NFL con la BALLDONTLIE_API_KEY de Vercel: revisa que esté copiada completa (sin espacios ni comillas) " +
+      "y que tu cuenta de app.balldontlie.io tenga activa la NFL (el plan gratis incluye equipos y partidos).";
+  else if (status === 401 || status === 403)
     hint = "BALLDONTLIE no aceptó la BALLDONTLIE_API_KEY de Vercel: revisa que esté copiada completa (sin espacios ni comillas).";
   else if (status === 429)
     hint = "Plan gratis: máximo 5 consultas por minuto. Espera un minuto y vuelve a intentar.";
@@ -2553,10 +2681,11 @@ function bdlError(status, body) {
 }
 
 // La clave va en la cabecera Authorization, sin "Bearer". Las listas (team_ids[]) repiten el parámetro.
-async function bdlApi(path, params = {}) {
+// base = la API de cada deporte (la NBA es la de siempre; la NFL tiene la suya: NFL_BASE).
+async function bdlApi(path, params = {}, base = BDL_BASE) {
   const key = process.env.BALLDONTLIE_API_KEY;
   if (!key) throw new AppError("Falta la variable BALLDONTLIE_API_KEY en Vercel (gratis en app.balldontlie.io).", 500);
-  const url = new URL(BDL_BASE + path);
+  const url = new URL(base + path);
   for (const [k, v] of Object.entries(params)) {
     if (Array.isArray(v)) v.forEach(x => url.searchParams.append(k, String(x)));
     else url.searchParams.set(k, String(v));
@@ -2571,17 +2700,17 @@ async function bdlApi(path, params = {}) {
     res = await get(10000);
   }
   const body = await res.json().catch(() => null);
-  if (!res.ok) throw bdlError(res.status, body);
+  if (!res.ok) throw bdlError(res.status, body, base);
   if (!body || typeof body !== "object") throw new AppError("BALLDONTLIE devolvió una respuesta ilegible.", 502);
   return body;
 }
 
 // Sigue la paginación (meta.next_cursor) hasta maxPages páginas; cada página gasta una de las 5 consultas por minuto.
-async function bdlList(path, params, maxPages) {
+async function bdlList(path, params, maxPages, base = BDL_BASE) {
   const rows = [];
   let cursor = null;
   for (let page = 0; page < maxPages; page++) {
-    const body = await bdlApi(path, cursor === null ? params : { ...params, cursor });
+    const body = await bdlApi(path, cursor === null ? params : { ...params, cursor }, base);
     if (Array.isArray(body.data)) rows.push(...body.data);
     const next = body.meta && body.meta.next_cursor;
     if (next === undefined || next === null || next === "") return { rows, truncated: false };
@@ -2887,15 +3016,15 @@ function nbaOddsFromEvent(ev, t1, t2) {
 }
 
 // Nunca lanza error: si no hay cuotas, el análisis sigue sin ellas y se explica por qué.
-// (también sirve para la NHL y la MLB: solo cambia la clave del deporte de The Odds API)
-async function nbaOdds(next, t1, t2, nowMs, mkc, sportKey = NBA_ODDS_KEY) {
+// (también sirve para la NHL, la MLB y la NFL: solo cambia la clave del deporte de The Odds API y, en la NFL, los días de margen)
+async function nbaOdds(next, t1, t2, nowMs, mkc, sportKey = NBA_ODDS_KEY, maxDays = 7) {
   const out = { cuotas: {}, avisos: [], notas: [] };
   if (!process.env.ODDS_API_KEY) {
     out.avisos.push("Sin cuotas: falta la variable ODDS_API_KEY en Vercel (se saca gratis en the-odds-api.com).");
     return out;
   }
   const dias = (next.ts - nowMs) / 86400000;
-  if (dias > 7) {
+  if (dias > maxDays) {
     out.avisos.push("El partido es dentro de " + Math.ceil(dias) + " días: las casas publican las cuotas solo unos días antes.");
     return out;
   }
@@ -3478,6 +3607,288 @@ async function loadLeagueFree(spec, cfg, { team1, team2, mkc }) {
   };
 }
 
+/* ══ FÚTBOL AMERICANO (NFL) GRATIS: BALLDONTLIE NFL + The Odds API ═══════════════════
+   Se usa cuando existe la variable BALLDONTLIE_API_KEY (la misma de la NBA) y la liga es la NFL (o no se escribió liga).
+   • BALLDONTLIE NFL (plan gratis: equipos, jugadores y partidos con marcador por cuarto; 5 consultas por minuto):
+     equipos, últimos 5 partidos terminados y próximo partido. NO trae lesiones, alineaciones, estadísticas ni cuotas (eso es de pago).
+   • The Odds API: ganador, spread y total del tablero de la NFL (1 crédito cada uno) y total de puntos de cada equipo
+     (mercado adicional: 1 crédito solo si trae datos). Sin ODDS_API_KEY no hay cuotas.
+   Cada análisis gasta 2 de las 5 consultas por minuto de BALLDONTLIE (equipos + partidos); los equipos se guardan 12 horas. */
+
+const NFL_ODDS_KEY = "americanfootball_nfl";
+const NFL_DAYS_AHEAD = 21; // el próximo partido se busca en las 3 semanas siguientes
+const NFL_ODDS_DAYS = 9; // las casas publican la línea de la semana siguiente al terminar la anterior
+
+// ¿La liga escrita es la NFL? Sin liga se asume que sí.
+function wantsNfl(leagueText) {
+  const t = norm(leagueText);
+  return !t || /\bnfl\b|national football league/.test(t);
+}
+
+// Cómo se suele escribir → apodo oficial (todo en minúsculas y sin tildes). Solo vale si es lo ÚNICO que se escribió.
+const NFL_ALIAS = {
+  pats: "patriots", niners: "49ers", "9ers": "49ers", bucs: "buccaneers", tampa: "buccaneers", jags: "jaguars", fins: "dolphins",
+  phins: "dolphins", cards: "cardinals", pack: "packers", vikes: "vikings", boys: "cowboys", bolts: "chargers", gmen: "giants",
+  "g men": "giants", hawks: "seahawks", skins: "commanders", wash: "commanders", "las vegas": "raiders", vegas: "raiders",
+  jefes: "chiefs", aguilas: "eagles", vaqueros: "cowboys", "halcones marinos": "seahawks", potros: "colts", osos: "bears",
+  leones: "lions", gigantes: "giants", delfines: "dolphins", patriotas: "patriots", vikingos: "vikings", santos: "saints",
+  cuervos: "ravens", halcones: "falcons", panteras: "panthers", cardenales: "cardinals", carneros: "rams", cargadores: "chargers",
+  invasores: "raiders", tejanos: "texans", jaguares: "jaguars", titanes: "titans", acereros: "steelers", empacadores: "packers",
+  comandantes: "commanders", bucaneros: "buccaneers"
+};
+// Ciudades que en español o con siglas se escriben distinto.
+const NFL_ES = [
+  ["nueva york", "new york"], ["ny", "new york"], ["nyc", "new york"], ["nueva inglaterra", "new england"],
+  ["nueva orleans", "new orleans"], ["filadelfia", "philadelphia"], ["bahia de tampa", "tampa bay"], ["ciudad de kansas", "kansas city"]
+];
+
+// Los 32 equipos, con el id que usa BALLDONTLIE (no está escrito aquí: se pide una vez y se guarda 12 horas).
+const nflTeams = () =>
+  memo("bdl:nfl:teams", 12 * 3600e3, async () => {
+    const { rows } = await bdlList("/teams", {}, 2, NFL_BASE);
+    const list = rows
+      .filter(t => t && t.id != null && (t.full_name || t.name))
+      .map(t => ({
+        id: t.id,
+        name: t.full_name || [t.location, t.name].filter(Boolean).join(" "),
+        shortName: t.name || "",
+        tla: t.abbreviation || "",
+        city: t.location || "",
+        conference: t.conference || "",
+        logo: null,
+        country: null
+      }));
+    // Si la lista incluyera equipos que no son de la NFL actual (sin conferencia), se dejan solo los que la tienen.
+    const nfl = list.filter(t => t.conference);
+    return nfl.length >= 28 ? nfl : list;
+  });
+
+async function nflResolveTeams(team1, team2) {
+  const teams = await nflTeams();
+  const r1 = pickNbaTeam(teams, team1, NFL_ALIAS, NFL_ES);
+  const r2 = pickNbaTeam(teams, team2, NFL_ALIAS, NFL_ES);
+  if (!r1 || !r2) {
+    const missing = [!r1 && team1, !r2 && team2].filter(Boolean).map(n => '"' + n + '"');
+    throw new AppError(
+      "No encontré " + missing.join(" ni ") + " entre los equipos de la NFL (la versión gratis de fútbol americano solo cubre la NFL). " +
+      "Escribe el nombre como aparece aquí: " + teams.map(t => t.name).join(", ") + ".",
+      404
+    );
+  }
+  return { t1: r1.team, t2: r2.team, notes: [r1.note, r2.note].filter(Boolean) };
+}
+
+// BALLDONTLIE llama «temporada 2026» a la que empieza en septiembre de 2026 y termina en febrero de 2027.
+// De marzo a diciembre la actual lleva el año de hoy; en enero y febrero, el año anterior. Se piden la actual y la anterior
+// (en las primeras semanas, los últimos 5 partidos todavía son de la temporada pasada).
+function nflSeasons(nowMs) {
+  const [y, m] = etDate(nowMs).split("-").map(Number);
+  const cur = m >= 3 ? y : y - 1;
+  return [cur, cur - 1];
+}
+
+function nflGame(r) {
+  if (!r || r.id == null || !r.home_team || !r.visitor_team || r.home_team.id == null || r.visitor_team.id == null) return null;
+  const ts = Date.parse(r.date); // fecha y hora exactas del inicio, en UTC
+  if (!Number.isFinite(ts)) return null;
+  const state = norm(r.status_state); // final, scheduled, in progress, postponed…
+  const status = String(r.status || ""); // "Final", "Final/OT"…
+  const hs = Number(r.home_team_score);
+  const vs = Number(r.visitor_team_score);
+  const scored = r.home_team_score != null && r.visitor_team_score != null && Number.isFinite(hs) && Number.isFinite(vs) && hs + vs > 0;
+  const finished = (state === "final" || (!state && /^final/i.test(status))) && scored;
+  const upcoming = !finished && (state === "scheduled" || (!state && !scored && !/postponed|cancel/i.test(status)));
+  // Prórroga: puntos anotados en ella (home_team_ot / visitor_team_ot) o «Final/OT» en el estado.
+  const ot = [r.home_team_ot, r.visitor_team_ot].some(v => v != null && Number(v) > 0) || /(^|[\/\s])\d?ot\b/i.test(status);
+  return {
+    id: r.id, ts, date: etDate(ts), exact: true,
+    season: Number.isFinite(Number(r.season)) ? Number(r.season) : null,
+    week: Number.isFinite(Number(r.week)) && Number(r.week) > 0 ? Number(r.week) : null,
+    finished, upcoming, ot,
+    postseason: !!r.postseason,
+    venue: r.venue ? String(r.venue) : null,
+    home: { id: r.home_team.id, name: r.home_team.full_name || r.home_team.name || "?" },
+    away: { id: r.visitor_team.id, name: r.visitor_team.full_name || r.visitor_team.name || "?" },
+    hs, vs
+  };
+}
+
+// Partidos de la temporada actual y la anterior de los dos equipos, en una sola consulta (se guarda 5 minutos).
+// Sin pretemporada: la API devuelve por defecto solo temporada regular y playoffs.
+const nflSeasonGames = (ids, seasons) =>
+  memo("bdl:nfl:games:" + ids.slice().sort((a, b) => a - b).join(",") + ":" + seasons.join(","), 5 * 60e3, async () => {
+    const { rows } = await bdlList("/games", { "team_ids[]": ids, "seasons[]": seasons, per_page: 100 }, 3, NFL_BASE);
+    const byId = new Map();
+    for (const r of rows) {
+      const g = nflGame(r);
+      if (g && !byId.has(g.id)) byId.set(g.id, g);
+    }
+    return [...byId.values()];
+  });
+
+// El orden de la API no está documentado: se ordena aquí (más reciente primero).
+const nflLastFive = (games, id) =>
+  games
+    .filter(g => g.finished && ofTeam(g, id))
+    .sort((a, b) => b.ts - a.ts || b.id - a.id)
+    .slice(0, 5);
+
+// Próximo partido programado entre los dos equipos, dentro de las próximas semanas.
+const nflUpcoming = (games, idA, idB, nowMs) =>
+  nbaUpcoming(games.filter(g => g.ts <= nowMs + NFL_DAYS_AHEAD * 86400000), idA, idB, nowMs);
+
+function nflRow(g, teamId) {
+  const home = g.home.id === teamId;
+  const gf = home ? g.hs : g.vs;
+  const gc = home ? g.vs : g.hs;
+  return {
+    rival: (home ? g.away : g.home).name,
+    score: g.hs + "-" + g.vs + (g.ot ? " (OT)" : ""),
+    loc: home ? "L" : "V",
+    res: gf > gc ? "W" : gf < gc ? "L" : "D",
+    fecha: g.date,
+    competicion: g.postseason ? "NFL (playoffs)" : "NFL",
+    gf, gc
+  };
+}
+
+// Descanso de un equipo antes del partido: días desde su último partido. La NFL juega una vez por semana.
+function nflRest(lastGame, refDate, hasNext) {
+  const gap = daysBetween(lastGame.date, refDate);
+  const out = { ultimo_partido: lastGame.date, dias_desde_el_ultimo_partido: gap };
+  if (hasNext)
+    out.descanso =
+      gap <= 5 ? "semana corta (menos de 6 días: por ejemplo, jueves tras un domingo)"
+        : gap >= 12 ? "viene de una semana libre (bye) o de un parón largo"
+          : "semana normal";
+  return out;
+}
+
+const nflComp = g => (g && g.postseason ? "NFL (playoffs)" : g && g.week ? "NFL · Semana " + g.week : "NFL");
+
+// Lo que la IA debe saber de los datos de la NFL (se suma a la nota del deporte).
+const NFL_NOTE =
+  "Con los datos gratuitos de la NFL NO hay lesiones, alineaciones, mariscal de campo titular, clima ni estadísticas de jugadores o de yardas, " +
+  "y en la NFL el mariscal de campo y las bajas pesan muchísimo: avísalo en 'alertas', usa solo lo que el usuario escriba en " +
+  "'contexto_del_usuario' y baja la confianza. Si 'descanso_y_calendario' indica semana corta o que viene de una semana libre (bye), tenlo en cuenta. " +
+  "Si 'avisos_de_datos' dice que la forma mezcla partidos de la temporada pasada, no los trates como la forma actual.";
+
+/* ── Todo junto (misma forma de respuesta que loadNbaFree) ───────────── */
+
+async function loadNflFree(cfg, { team1, team2, mkc }) {
+  const nowMs = Date.now();
+
+  /* 1. Equipos */
+  const found = await nflResolveTeams(team1, team2);
+  let t1 = found.t1;
+  let t2 = found.t2;
+  if (t1.id === t2.id) throw new AppError("Elegiste el mismo equipo como local y visitante.", 400);
+  const avisos = [...found.notes];
+
+  /* 2. Partidos de los dos equipos en UNA consulta (temporada actual y anterior): el plan gratis solo deja 5 consultas
+        por minuto. De ahí salen los últimos 5 terminados, el descanso y el próximo partido. */
+  const today = etDate(nowMs);
+  const seasons = nflSeasons(nowMs);
+  const span = seasons.slice().reverse().join(" y ");
+  const all = await nflSeasonGames([t1.id, t2.id], seasons);
+  let g1 = nflLastFive(all, t1.id);
+  let g2 = nflLastFive(all, t2.id);
+  const noRows = t => new AppError(
+    "BALLDONTLIE no tiene partidos terminados de " + t.name + " en las temporadas " + span + " (¿la temporada aún no empieza?).",
+    422
+  );
+  if (!g1.length) throw noRows(t1);
+  if (!g2.length) throw noRows(t2);
+  let s1 = aggregate(g1.map(g => nflRow(g, t1.id)));
+  let s2 = aggregate(g2.map(g => nflRow(g, t2.id)));
+
+  const few = [[t1, g1], [t2, g2]].filter(([, g]) => g.length < 5).map(([t, g]) => t.name + " (" + g.length + ")");
+  if (few.length)
+    avisos.push("Hay menos de 5 partidos terminados de " + few.join(" y ") + " en las temporadas " + span + ": la muestra es muy pequeña.");
+
+  /* 3. Próximo partido y cuotas (opcionales: si faltan, se avisa) */
+  const next = nflUpcoming(all, t1.id, t2.id, nowMs);
+  let cuotas = {};
+  let odds = null; // lo que devolvió nbaOdds (columnas, línea…)
+  const notas = [];
+  if (!next) {
+    avisos.push(
+      "No hay un partido próximo programado entre ambos en las próximas " + NFL_DAYS_AHEAD / 7 +
+      " semanas en BALLDONTLIE: el análisis usa solo la forma reciente y no incluye cuotas."
+    );
+  } else {
+    // Las cuotas 1 / 2 pertenecen al local y visitante OFICIALES del partido.
+    if (next.home.id === t2.id) {
+      [t1, t2] = [t2, t1];
+      [s1, s2] = [s2, s1];
+      [g1, g2] = [g2, g1];
+      avisos.push(
+        "BALLDONTLIE lista a " + t1.name + " como local y a " + t2.name +
+        " como visitante en este partido; se ordenaron así para que las cuotas 1 / 2 coincidan."
+      );
+    }
+    const od = await nbaOdds(next, t1, t2, nowMs, mkc, NFL_ODDS_KEY, NFL_ODDS_DAYS);
+    cuotas = od.cuotas;
+    odds = od;
+    avisos.push(...od.avisos);
+    notas.push(...od.notas);
+  }
+
+  const ref = next ? next.date : today;
+  // Si el último partido terminado es muy viejo (receso o fuera de temporada), la forma reciente no sirve: se avisa y la confianza baja.
+  const stale = [[t1, g1], [t2, g2]]
+    .map(([t, g]) => ({ t, days: daysBetween(g[0].date, ref) }))
+    .filter(x => x.days > STALE_DAYS);
+  if (stale.length)
+    avisos.push(
+      "Los últimos partidos terminados de " + stale.map(x => x.t.name + " (hace " + x.days + " días)").join(" y ") +
+      " son muy viejos: la NFL puede estar fuera de temporada y esa forma ya no sirve para predecir. La confianza se limita a " + PLAN_LIMITED_MAX_CONF + "%."
+    );
+  else {
+    // En las primeras semanas, parte de los últimos 5 partidos son de la temporada pasada.
+    const cur = next && next.season ? next.season : Math.max(...all.filter(g => g.finished && g.season).map(g => g.season));
+    const older = [[t1, g1], [t2, g2]]
+      .map(([t, g]) => ({ t, n: g.filter(x => x.season && x.season < cur).length }))
+      .filter(x => x.n > 0);
+    if (older.length)
+      avisos.push(
+        "La forma mezcla partidos de la temporada pasada (" + older.map(x => x.t.name + ": " + x.n + " de " + 5).join(" y ") +
+        "): en las primeras semanas de la temporada " + cur + " hay pocos partidos nuevos y los de antes pueden no parecerse a hoy."
+      );
+  }
+
+  avisos.push(
+    "Sin lesiones, mariscal de campo titular ni alineaciones: los datos gratuitos no los incluyen y en la NFL una baja importante cambia el partido. " +
+    "Si sabes de alguna, escríbela en «Contexto adicional» y vuelve a analizar."
+  );
+
+  const comp = nflComp(next);
+  const other = !!mkc && !isBaseMarket(mkc.mk); // un mercado distinto al ganador del partido
+  return {
+    t1, t2, s1, s2, avisos, notas, prediccion: null, cuotas, planLimited: stale.length > 0,
+    marketAware: true,
+    cols: other ? (odds && odds.cols) || mkc.mk.cols : ["1", "2"],
+    mercadoCuotas: other ? (odds && odds.mercado) || null : "Ganador del partido (local / visitante)",
+    labels: (odds && odds.labels) || null,
+    linea: odds && odds.linea !== undefined ? odds.linea : null,
+    jugador: null,
+    when: !next ? { fecha: null, hora: null } : localDateTime(new Date(next.ts).toISOString()),
+    estadio: next ? next.venue : null,
+    competicion: comp,
+    liga: { nombre: comp, logo: null },
+    payloadExtra: {
+      descanso_y_calendario: {
+        fecha_de_referencia: ref,
+        nota:
+          "Días contados con la fecha del Este de EE. UU. (ET). La NFL juega una vez por semana: unos 7 días entre partidos es lo normal; " +
+          "menos de 6 es semana corta (por ejemplo, jueves) y 12 o más suele ser semana libre (bye).",
+        local: nflRest(g1[0], ref, !!next),
+        visitante: nflRest(g2[0], ref, !!next)
+      }
+    }
+  };
+}
+
 /* ══ CLAUDE ════════════════════════════════════════════════════════════ */
 
 function anthropicError(status, detail, model) {
@@ -3864,7 +4275,7 @@ export default async function handler(req, res) {
     const cfg = resolveSport(sport);
     if (!cfg)
       throw new AppError(
-        'Por ahora el bot analiza fútbol, baloncesto, béisbol y hockey. "' + sport + '" todavía no está disponible.',
+        'Por ahora el bot analiza fútbol, baloncesto, béisbol, hockey y fútbol americano (NFL). "' + sport + '" todavía no está disponible.',
         400
       );
     const market = clean(b.market, 80) || cfg.mercadoDefault;
@@ -3889,11 +4300,20 @@ export default async function handler(req, res) {
     // Fútbol: con FOOTBALL_DATA_TOKEN se usan los datos gratis de football-data.org.
     // Baloncesto: con BALLDONTLIE_API_KEY y liga NBA (o sin liga) se usan los datos gratis de BALLDONTLIE.
     // Hockey y béisbol: con liga NHL / MLB (o sin liga) se usan las APIs gratuitas de la NHL y la MLB, que no piden clave.
+    // Fútbol americano: solo con BALLDONTLIE_API_KEY y la liga NFL (o sin liga); no tiene otra fuente de respaldo.
     const freeFootball = cfg.key === "futbol" && !!process.env.FOOTBALL_DATA_TOKEN;
     const freeNba = cfg.key === "baloncesto" && !!process.env.BALLDONTLIE_API_KEY && wantsNba(league);
     const freeNhl = cfg.key === "hockey" && wantsNhl(league);
     const freeMlb = cfg.key === "beisbol" && wantsMlb(league);
-    if (!freeFootball && !freeNba && !freeNhl && !freeMlb && !apiKeyFor(cfg))
+    const freeNfl = cfg.key === "americano" && !!process.env.BALLDONTLIE_API_KEY && wantsNfl(league);
+    if (cfg.key === "americano" && !freeNfl)
+      throw new AppError(
+        process.env.BALLDONTLIE_API_KEY
+          ? "La versión gratis de fútbol americano solo cubre la NFL. «" + league + "» todavía no está disponible."
+          : "Falta la variable BALLDONTLIE_API_KEY en Vercel (gratis en app.balldontlie.io) para analizar la NFL (es la misma clave de la NBA).",
+        process.env.BALLDONTLIE_API_KEY ? 400 : 500
+      );
+    if (!freeFootball && !freeNba && !freeNhl && !freeMlb && !freeNfl && !apiKeyFor(cfg))
       throw new AppError(
         cfg.key === "futbol"
           ? "Falta la variable FOOTBALL_DATA_TOKEN en Vercel (gratis en football-data.org), o FOOTBALL_API_KEY si usas API-Football (Settings → Environment Variables)."
@@ -3921,6 +4341,8 @@ export default async function handler(req, res) {
     let data;
     if (cfg.key === "futbol") {
       data = await (freeFootball ? loadFootballFD : loadFootball)(cfg, args);
+    } else if (freeNfl) {
+      data = await loadNflFree(cfg, args);
     } else if (freeNba) {
       try {
         data = await loadNbaFree(cfg, args);
@@ -3958,7 +4380,9 @@ export default async function handler(req, res) {
     const hasOdds = Object.keys(cuotas).length > 0;
     const tz = process.env.APP_TIMEZONE || "America/Tegucigalpa";
     // Con los datos gratis de la NBA no hay lesiones: la IA recibe esa advertencia y un tope de confianza menor.
-    const aiBase = nbaFree
+    const aiBase = freeNfl
+      ? { ...cfg, nota: cfg.nota + " " + NFL_NOTE }
+      : nbaFree
       ? { ...cfg, maxConf: 70, nota: cfg.nota + " " + NBA_NOTE }
       : nhlFree
         ? { ...cfg, nota: cfg.nota + " " + NHL_NOTE }
@@ -3977,7 +4401,7 @@ export default async function handler(req, res) {
       const effLine = userLine !== null ? userLine : oddsLine !== null ? oddsLine : mk.defLine !== undefined ? mk.defLine : null;
       mstats = marketStats(mk, {
         rows1: s1.ultimos5, rows2: s2.ultimos5, line: effLine, lineSrc, player,
-        jugadorResuelto: data.jugador, jugadorData: data.jugadorData
+        jugadorResuelto: data.jugador, jugadorData: data.jugadorData, names: [t1.name, t2.name]
       });
     }
 
@@ -4075,7 +4499,9 @@ export default async function handler(req, res) {
       meta: {
         datos: freeFootball
           ? "football-data.org + The Odds API"
-          : nbaFree
+          : freeNfl
+            ? "BALLDONTLIE (NFL) + The Odds API"
+            : nbaFree
             ? "BALLDONTLIE + The Odds API"
             : nhlFree
               ? "NHL (api-web.nhle.com) + The Odds API"
