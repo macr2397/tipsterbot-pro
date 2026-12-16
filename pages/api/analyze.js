@@ -1985,7 +1985,9 @@ function withDeadline(promise, ms, fallback) {
 }
 
 // Probabilidad implícita media de cada opción SIN el margen de la casa (1/cuota ajustada para que sume 100), en %.
-function impliedProbs(cuotas, cols) {
+// total = lo que suman las opciones: 1 cuando solo una puede cumplirse (ganador, 1X2, más / menos, hándicap, ambos marcan);
+// 2 en la doble oportunidad, donde cada resultado está en dos de las tres opciones (1X + 12 + X2 = 200 %).
+function impliedProbs(cuotas, cols, total = 1) {
   if (!cols || cols.length < 2) return null;
   const acc = {};
   let n = 0;
@@ -1993,12 +1995,15 @@ function impliedProbs(cuotas, cols) {
     if (!cols.every(c => o[c] > 1)) continue;
     const inv = cols.map(c => 1 / o[c]);
     const tot = inv.reduce((a, b) => a + b, 0);
-    cols.forEach((c, i) => { acc[c] = (acc[c] || 0) + inv[i] / tot; });
+    cols.forEach((c, i) => { acc[c] = (acc[c] || 0) + (inv[i] / tot) * total; });
     n++;
   }
   if (!n) return null;
   return Object.fromEntries(cols.map(c => [c, Math.round((acc[c] / n) * 1000) / 10]));
 }
+
+// Lo que suman las probabilidades de las opciones de un mercado (para impliedProbs).
+const impliedTotal = mk => (mk && mk.kind === "dc" && !mk.ref3 ? 2 : 1);
 
 // De un 1X2 (en %) a las tres dobles oportunidades, con su cuota justa. Es una REFERENCIA, no una cuota de una casa.
 function dcFrom3way(p) {
@@ -2127,6 +2132,16 @@ async function marketOdds(mk, ctx) {
 
 // El mercado de siempre (ganador / 1X2): lo resuelve el código propio de cada deporte. Los demás van por marketOdds.
 const isBaseMarket = mk => !mk || (!!mk.odds && mk.odds.src === "board" && mk.odds.key === "h2h");
+
+// Cuotas de OTRO mercado del MISMO partido (para el pick alternativo). Cada loader le pasa su propia función de cuotas
+// (fetchOdds), que ya sabe encontrar el partido en The Odds API. Devuelve la misma forma que marketOdds; el ganador / 1X2
+// (que no pasa por marketOdds) se completa con sus columnas. Pide la línea principal de las casas (line = null).
+async function altMarketOdds(fetchOdds, m, line, base) {
+  const od = await fetchOdds({ mk: m, line: line === undefined ? null : line, player: "" });
+  if (isBaseMarket(m) && od && od.cuotas && Object.keys(od.cuotas).length)
+    return { ...od, cols: base.cols, mercado: base.mercado, labels: null, linea: null };
+  return od;
+}
 
 // Nunca lanza error: si no hay cuotas, el análisis sigue sin ellas y se explica por qué.
 async function fdOdds(fixture, t1, t2, mkc) {
@@ -2258,6 +2273,10 @@ async function loadFootballFD(cfg, { team1, team2, league, mkc }) {
   return {
     t1, t2, s1, s2, avisos, notas, prediccion: null, cuotas, planLimited: false,
     marketAware: true,
+    // Cuotas de los OTROS mercados de este mismo partido (pick alternativo); sin partido próximo no hay.
+    altOdds: fixture
+      ? (m, line) => altMarketOdds(mk2 => fdOdds(fixture, t1, t2, mk2), m, line, { cols: ["1", "X", "2"], mercado: "Resultado 1X2" })
+      : null,
     cols: other ? (odds && odds.cols) || mkc.mk.cols : ["1", "X", "2"],
     mercadoCuotas: other ? (odds && odds.mercado) || null : "Resultado 1X2",
     labels: (odds && odds.labels) || null,
@@ -3133,6 +3152,10 @@ async function loadNbaFree(cfg, { team1, team2, mkc }) {
   return {
     t1, t2, s1, s2, avisos, notas, prediccion: null, cuotas, planLimited: false,
     marketAware: true,
+    // Cuotas de los OTROS mercados de este mismo partido (pick alternativo); sin partido próximo no hay.
+    altOdds: next
+      ? (m, line) => altMarketOdds(mk2 => nbaOdds(next, t1, t2, nowMs, mk2), m, line, { cols: ["1", "2"], mercado: "Ganador del partido (local / visitante)" })
+      : null,
     cols: other ? (odds && odds.cols) || mkc.mk.cols : ["1", "2"],
     mercadoCuotas: other ? (odds && odds.mercado) || null : "Ganador del partido (local / visitante)",
     labels: (odds && odds.labels) || null,
@@ -3594,6 +3617,10 @@ async function loadLeagueFree(spec, cfg, { team1, team2, mkc }) {
   return {
     t1, t2, s1, s2, avisos, notas, prediccion: null, cuotas, planLimited: stale.length > 0,
     marketAware: true,
+    // Cuotas de los OTROS mercados de este mismo partido (pick alternativo); sin partido próximo no hay.
+    altOdds: next
+      ? (m, line) => altMarketOdds(mk2 => nbaOdds(next, t1, t2, nowMs, mk2, spec.oddsKey), m, line, { cols: ["1", "2"], mercado: spec.baseOdds })
+      : null,
     cols: other ? (odds && odds.cols) || mkc.mk.cols : ["1", "2"],
     mercadoCuotas: other ? (odds && odds.mercado) || null : spec.baseOdds,
     labels: (odds && odds.labels) || null,
@@ -3717,13 +3744,13 @@ function nflGame(r) {
 // Sin pretemporada: la API devuelve por defecto solo temporada regular y playoffs.
 const nflSeasonGames = (ids, seasons) =>
   memo("bdl:nfl:games:" + ids.slice().sort((a, b) => a - b).join(",") + ":" + seasons.join(","), 5 * 60e3, async () => {
-    const { rows } = await bdlList("/games", { "team_ids[]": ids, "seasons[]": seasons, per_page: 100 }, 3, NFL_BASE);
+    const { rows, truncated } = await bdlList("/games", { "team_ids[]": ids, "seasons[]": seasons, per_page: 100 }, 4, NFL_BASE);
     const byId = new Map();
     for (const r of rows) {
       const g = nflGame(r);
       if (g && !byId.has(g.id)) byId.set(g.id, g);
     }
-    return [...byId.values()];
+    return { games: [...byId.values()], truncated };
   });
 
 // El orden de la API no está documentado: se ordena aquí (más reciente primero).
@@ -3790,7 +3817,9 @@ async function loadNflFree(cfg, { team1, team2, mkc }) {
   const today = etDate(nowMs);
   const seasons = nflSeasons(nowMs);
   const span = seasons.slice().reverse().join(" y ");
-  const all = await nflSeasonGames([t1.id, t2.id], seasons);
+  const { games: all, truncated } = await nflSeasonGames([t1.id, t2.id], seasons);
+  if (truncated)
+    avisos.push("BALLDONTLIE devolvió más partidos de los que se pudieron leer: la lista puede estar incompleta y faltar partidos recientes.");
   let g1 = nflLastFive(all, t1.id);
   let g2 = nflLastFive(all, t2.id);
   const noRows = t => new AppError(
@@ -3867,6 +3896,13 @@ async function loadNflFree(cfg, { team1, team2, mkc }) {
   return {
     t1, t2, s1, s2, avisos, notas, prediccion: null, cuotas, planLimited: stale.length > 0,
     marketAware: true,
+    // Cuotas de los OTROS mercados de este mismo partido (pick alternativo); sin partido próximo no hay.
+    altOdds: next
+      ? (m, line) => altMarketOdds(
+          mk2 => nbaOdds(next, t1, t2, nowMs, mk2, NFL_ODDS_KEY, NFL_ODDS_DAYS), m, line,
+          { cols: ["1", "2"], mercado: "Ganador del partido (local / visitante)" }
+        )
+      : null,
     cols: other ? (odds && odds.cols) || mkc.mk.cols : ["1", "2"],
     mercadoCuotas: other ? (odds && odds.mercado) || null : "Ganador del partido (local / visitante)",
     labels: (odds && odds.labels) || null,
@@ -4383,12 +4419,12 @@ export default async function handler(req, res) {
     const aiBase = freeNfl
       ? { ...cfg, nota: cfg.nota + " " + NFL_NOTE }
       : nbaFree
-      ? { ...cfg, maxConf: 70, nota: cfg.nota + " " + NBA_NOTE }
-      : nhlFree
-        ? { ...cfg, nota: cfg.nota + " " + NHL_NOTE }
-        : mlbFree
-          ? { ...cfg, nota: MLB_NOTE }
-          : cfg;
+        ? { ...cfg, maxConf: 70, nota: cfg.nota + " " + NBA_NOTE }
+        : nhlFree
+          ? { ...cfg, nota: cfg.nota + " " + NHL_NOTE }
+          : mlbFree
+            ? { ...cfg, nota: MLB_NOTE }
+            : cfg;
     const aiCfg = mk ? { ...aiBase, marketAware: true } : aiBase;
 
     // Estadísticas del mercado elegido (con los últimos 5 partidos de cada equipo) y la línea que se analiza:
@@ -4428,7 +4464,7 @@ export default async function handler(req, res) {
     }
     if (mstats) payload.mercado_analizado = mstats.payload;
     if (mk && !isBaseMarket(mk) && hasOdds) {
-      const implied = impliedProbs(cuotas, cols);
+      const implied = impliedProbs(cuotas, cols, impliedTotal(mk));
       if (implied) {
         payload.probabilidades_implicitas_sin_margen_pct = implied;
         if (mk.kind === "dc" && mk.ref3) payload.doble_oportunidad_a_partir_del_1X2 = dcFrom3way(implied);
@@ -4502,12 +4538,12 @@ export default async function handler(req, res) {
           : freeNfl
             ? "BALLDONTLIE (NFL) + The Odds API"
             : nbaFree
-            ? "BALLDONTLIE + The Odds API"
-            : nhlFree
-              ? "NHL (api-web.nhle.com) + The Odds API"
-              : mlbFree
-                ? "MLB (statsapi.mlb.com) + The Odds API"
-                : "API-Sports",
+              ? "BALLDONTLIE + The Odds API"
+              : nhlFree
+                ? "NHL (api-web.nhle.com) + The Odds API"
+                : mlbFree
+                  ? "MLB (statsapi.mlb.com) + The Odds API"
+                  : "API-Sports",
         ia: ai.ia
       }
     });
