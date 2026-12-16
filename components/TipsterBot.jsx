@@ -61,10 +61,10 @@ const MARKETS = {
   ],
   Americano: [
     { label: "Ganador del partido", hint: "Incluye la prórroga (overtime)." },
-    { label: "Hándicap (spread)", line: "-3.5", neg: true, hint: "La línea es la del equipo local: -3.5 si el local da 3.5 puntos, +3.5 si los recibe. Los márgenes de 3 y de 7 puntos son los que más pesan." },
-    { label: "Total de puntos (Over/Under)", line: "44.5" },
-    { label: "Total de puntos del local (Over/Under)", line: "23.5", hint: "Solo los puntos que anota el equipo local. Casi solo las casas de EE. UU. ofrecen este mercado." },
-    { label: "Total de puntos del visitante (Over/Under)", line: "20.5", hint: "Solo los puntos que anota el equipo visitante. Casi solo las casas de EE. UU. ofrecen este mercado." }
+    { label: "Hándicap (spread)", line: "-3.5", neg: true, hint: "La línea es la del equipo local: -3.5 si el local da 3.5 puntos, +3.5 si los recibe. Incluye la prórroga. Los márgenes de 3 y de 7 puntos son los que más pesan." },
+    { label: "Total de puntos (Over/Under)", line: "44.5", hint: "Suma los puntos de los dos equipos e incluye la prórroga (overtime)." },
+    { label: "Total de puntos del local (Over/Under)", line: "23.5", hint: "Solo los puntos que anota el equipo local, prórroga incluida. Casi solo las casas de EE. UU. ofrecen este mercado." },
+    { label: "Total de puntos del visitante (Over/Under)", line: "20.5", hint: "Solo los puntos que anota el equipo visitante, prórroga incluida. Casi solo las casas de EE. UU. ofrecen este mercado." }
   ]
 };
 const marketOf = (sport, label) => (MARKETS[sport] || MARKETS.Futbol).find(m => m.label === label) || (MARKETS[sport] || MARKETS.Futbol)[0];
@@ -91,7 +91,8 @@ const STEPS = [
   "Buscando equipos...",
   "Consultando los últimos 5 partidos...",
   "Buscando el próximo partido y las cuotas...",
-  "Generando análisis con IA..."
+  "Generando análisis con IA...",
+  "Si la confianza sale baja, reviso los otros mercados del partido..."
 ];
 
 /* ─── Forma dots ─────────────────────────────────────────── */
@@ -115,11 +116,91 @@ function SR({ k, v, col }) {
   );
 }
 
+/* ─── Alternativa de otro mercado ────────────────────────── */
+/* El servidor la manda cuando el pick elegido quedó por debajo de 60 % (campo "alternativa"):
+   estado "sugerida" (hay un pick de otro mercado con 60 % o más) · "sin_alternativa" · "no_buscada" · "error". */
+const num = v => (v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v)) ? Number(v) : null);
+const cuotaTxt = x => {
+  const c = num(x && x.cuota);
+  return c === null ? "—" : (x.referencia ? "≈ " : "") + c.toFixed(2);
+};
+const confIcon = c => (c >= 70 ? "🔥" : c >= 55 ? "⚡" : "⚠️");
+
+function AltCard({ alt }) {
+  if (!alt || typeof alt !== "object" || !alt.estado) return null;
+  const p = alt.estado === "sugerida" && alt.pick && typeof alt.pick === "object" ? alt.pick : null;
+  const revisados = Array.isArray(alt.revisados) ? alt.revisados : [];
+  const noRev = Array.isArray(alt.no_revisados) ? alt.no_revisados : [];
+  const riesgos = p && Array.isArray(p.riesgos) ? p.riesgos : [];
+  const prob = p ? num(p.prob_implicita) : null;
+  const conf = p ? num(p.confianza) || 0 : 0;
+  const linea = p ? num(p.linea) : null;
+  return (
+    <div className="sec-outer">
+      <div className="sec">🔄 Alternativa de otro mercado</div>
+      {p ? (
+        <div className={"rec-box alt-box " + lvlOf(p)}>
+          <div className="alt-lead">{alt.motivo}</div>
+          <div className="alt-mkt">{p.mercado}{linea !== null ? " · línea " + linea : ""}</div>
+          <div className="rec-pick-row">
+            <div className="rec-pick">{p.seleccion}</div>
+            <div className="rec-stake">
+              {p.referencia ? "Cuota justa " + cuotaTxt(p) : "Cuota " + cuotaTxt(p) + (p.casa ? " · " + p.casa : "")}
+            </div>
+          </div>
+          <div className="conf-bar-wrap">
+            <div className="conf-bar" style={{ "--w": conf + "%" }} />
+          </div>
+          <div className="alt-facts">
+            <span>{confIcon(conf)} <b>{conf}%</b> de confianza</span>
+            {prob !== null && <span>Las casas le dan ≈ <b>{prob}%</b></span>}
+          </div>
+          {alt.resumen && <div className="rec-resumen">{alt.resumen}</div>}
+          {p.razon && <div className="rec-razon">{p.razon}</div>}
+          {p.referencia && (
+            <div className="rec-alerta">⚡ Esta cuota no es de una casa: es la cuota «justa» que sale de las probabilidades del 1X2 a 60 minutos. Compárala con la que veas en tu casa de apuestas.</div>
+          )}
+          {riesgos.map((r, i) => (
+            <div key={i} className="rec-alerta">⚡ {r}</div>
+          ))}
+        </div>
+      ) : (
+        <div className="card">
+          <div className="prose">{alt.motivo}</div>
+          {alt.resumen && <div className="prose alt-resumen">{alt.resumen}</div>}
+        </div>
+      )}
+      {revisados.length > 0 && (
+        <div className="card alt-list">
+          <div className="alt-sub">Mercados revisados del mismo partido</div>
+          {revisados.map((r, i) => (
+            <div key={(r.mercado_id || "m") + i} className="alt-row">
+              <span className="alt-mercado">
+                {p && r.mercado_id === p.mercado_id ? "★ " : ""}{r.seleccion}
+                <small>{r.mercado}</small>
+              </span>
+              <span className="alt-right">
+                <span className="alt-cuota">{cuotaTxt(r)}</span>
+                <span className="alt-conf">{num(r.confianza) ?? 0}%</span>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+      {noRev.length > 0 && (
+        <div className="alt-skip">
+          No se pudieron revisar: {noRev.map(x => (x.mercado || "") + (x.motivo ? " (" + x.motivo + ")" : "")).join(" · ")}.
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* ─── Bloque de equipo ───────────────────────────────────── */
 function TeamCard({ t, label, deporte, sinEmpates }) {
   if (!t) return null;
   const [lblA, lblC] = UNIT_LABELS[deporte] || UNIT_LABELS.futbol;
-  const showDraws = !sinEmpates || t.empatados > 0; // baloncesto, béisbol y hockey no tienen empates
+  const showDraws = !sinEmpates || t.empatados > 0; // baloncesto, béisbol y hockey no tienen empates; en la NFL son rarísimos (si hay uno, se muestra)
   return (
     <div className="team-card">
       <div className="tc-head">
@@ -541,7 +622,9 @@ export default function TipsterBot() {
               rows={3}
               placeholder={mk.sinDatos
                 ? "Pega aquí los datos que tengas (últimos partidos, promedios, la línea de tu casa), lesiones, noticias..."
-                : "Lesiones, suspensiones, condiciones, noticias..."} />
+                : sport === "Americano"
+                  ? "Mariscal de campo titular, lesiones, clima, noticias..."
+                  : "Lesiones, suspensiones, condiciones, noticias..."} />
           </div>
 
           {error && <div className="err-box">{error}</div>}
@@ -594,6 +677,9 @@ export default function TipsterBot() {
                       </span>
                       {mercado && <span className="hist-market">🎯 {mercado}</span>}
                       {rec?.pick && <span className="hist-pick">{rec.pick}</span>}
+                      {r.alternativa?.estado === "sugerida" && r.alternativa.pick?.seleccion && (
+                        <span className="hist-alt">🔄 Alternativa: {r.alternativa.pick.seleccion} · {r.alternativa.pick.confianza}%</span>
+                      )}
                     </button>
                     <div className="hist-foot">
                       <div className="hist-date">
@@ -804,6 +890,9 @@ export default function TipsterBot() {
               </div>
             </div>
           )}
+
+          {/* Alternativa de otro mercado (solo si el pick quedó por debajo de 60 %) */}
+          {result.alternativa && <AltCard alt={result.alternativa} />}
 
           {/* Picks alternativos */}
           {rec?.picks_alt?.length > 0 && (
