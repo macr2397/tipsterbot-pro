@@ -13,6 +13,7 @@ Bot de análisis de apuestas deportivas con **datos reales** e **IA**. Funciona 
 - Análisis inteligente con **Gemini** (o con Claude, si prefieres y tienes saldo)
 - Pick recomendado con % de confianza y stake
 - Picks alternativos y análisis de las cuotas del mercado
+- **Pick alternativo de otro mercado:** si el pick que elegiste sale con menos de **60 %** de confianza, el bot revisa los demás mercados del mismo partido y te sugiere el más sólido (o te dice que ninguno llega a 60 %)
 - **Menús desplegables:** la liga, el equipo local y el equipo visitante se eligen de una lista (sin escribir a mano), igual que el mercado
 - **Historial de análisis:** cada análisis se guarda en tu dispositivo (hasta 100) y puedes volver a abrirlo completo
 - **PWA instalable en iPhone, Android y Windows**
@@ -63,6 +64,30 @@ Qué datos gratis hay hoy para cada uno:
 
 **Línea:** en los mercados de totales, hándicap y jugador puedes escribir tu línea (por ejemplo `2.5`). Si la dejas vacía, el bot usa la línea principal de las casas de apuestas y, si no hay cuotas, una línea de referencia (te lo dice).
 
+### Pick alternativo cuando la confianza es baja
+
+Cuando el pick del mercado que elegiste sale con **menos de 60 % de confianza**, dentro del mismo análisis aparece la tarjeta **🔄 Alternativa de otro mercado**. El bot lee las cuotas y las probabilidades de los **demás mercados del mismo partido**, le pide a la IA la selección más sólida de cada uno y te muestra la mejor, con su cuota, su casa, su confianza y sus riesgos. Debajo, la lista de **mercados revisados** (con una ★ en el sugerido). Si ninguno llega a 60 %, te lo dice con claridad (lo más prudente es no apostar ese partido o esperar a tener más datos). Si el pick elegido ya tiene 60 % o más, la tarjeta no aparece.
+
+Cómo funciona, para que sepas qué esperar:
+
+- **Siempre con datos reales:** la cuota, la casa y la probabilidad que ves salen de The Odds API y de las estadísticas de los últimos 5 partidos. La IA solo escoge entre las opciones que existen y estima la confianza: no puede inventar un mercado ni una cuota. La probabilidad que dan las casas ya viene **sin el margen** de la casa.
+- **Topes de confianza más prudentes:** la alternativa nunca pasa de **75 %** en fútbol, **70 %** en baloncesto y **65 %** en hockey, béisbol y fútbol americano (son pocos partidos de muestra). Si las casas le dan menos de 40 % a esa selección, la confianza se limita a 55 %, y si los datos son incompletos, a 60 %.
+- **Mercados que revisa en cada deporte:**
+
+| Deporte | Mercados que revisa como alternativa |
+|---------|--------------------------------------|
+| Fútbol | 1X2, total de goles, doble oportunidad, BTTS, hándicap y goles del 1er tiempo |
+| Baloncesto | Ganador, total de puntos y, si hay datos por cuarto, ganador y total de la 1ra mitad |
+| Béisbol | Ganador, total de carreras y hándicap (run line) |
+| Hockey | Ganador, hándicap (puck line), total de goles y doble oportunidad a 60 minutos (su cuota es una **cuota justa de referencia**, no la de una casa: compárala con la de tu casa) |
+| Americano / NFL | Ganador, hándicap (spread), total de puntos, total de puntos del local y total de puntos del visitante. **Todos incluyen la prórroga (overtime)** |
+
+- **Lo que NO revisa:** los mercados de jugador, córners, tarjetas, fueras de juego y remates, porque no tienen estadísticas gratis (el bot no podría respaldarlos). Tampoco funciona con el respaldo de pago de API-Sports (`FOOTBALL_API_KEY`): ahí el análisis sale igual que antes y la tarjeta explica que no se buscó otro mercado.
+- **Necesita cuotas:** sin `ODDS_API_KEY`, o si el partido no es próximo, no hay con qué comparar los mercados y la tarjeta lo explica (el análisis principal sale completo igual).
+- **Cuesta créditos de The Odds API, pero solo cuando se activa:** cada mercado revisado gasta 1 crédito (de 1 a 6 créditos extra por análisis, según el deporte y lo que publiquen las casas; la NFL gasta unos 3). Si el pick sale con 60 % o más, no se gasta nada extra. **Ojo:** los mercados de jugador, córners, tarjetas, etc. siempre salen con 40 % de confianza o menos (no tienen estadísticas gratis), así que **cada análisis de esos mercados activa la búsqueda y gasta esos créditos**. Con 500 créditos al mes, vigílalo si analizas muchos.
+- **Cuánto tarda:** suma unos segundos al análisis. Si el análisis principal ya consumió casi todo el tiempo que permite Vercel, la revisión se omite o se corta a tiempo y el análisis principal sale completo igual, con un aviso en la tarjeta.
+- **Para apagarla:** en Vercel agrega la variable `ALT_PICK` con el valor `off` y haz **Redeploy**. El bot vuelve a analizar como antes, sin gastar créditos extra.
+
 ### Límites gratuitos que debes conocer
 
 | Servicio | Límite gratis |
@@ -70,7 +95,7 @@ Qué datos gratis hay hoy para cada uno:
 | football-data.org | 10 consultas por minuto |
 | BALLDONTLIE (NBA y NFL) | 5 consultas por minuto en total (un análisis usa 2; si repites el mismo partido, el bot guarda los datos 5 minutos) |
 | API de la NHL y API de la MLB | Sin clave ni límite publicado. Un análisis hace 2 consultas por deporte (una por equipo) y el bot guarda los datos 5 minutos. Son APIs públicas, **solo para uso personal** (ver «Uso de los datos») |
-| The Odds API | 500 créditos al mes. Un análisis gasta 1 crédito por cada región configurada (1 por defecto); los mercados adicionales (córners, tarjetas, 1er tiempo, mitades, jugadores) solo gastan si hay cuotas de ese partido. Se renuevan el día 1 |
+| The Odds API | 500 créditos al mes. Un análisis gasta 1 crédito por cada región configurada (1 por defecto); los mercados adicionales (córners, tarjetas, 1er tiempo, mitades, jugadores) solo gastan si hay cuotas de ese partido. **Si el pick sale con menos de 60 % de confianza, el bot revisa otros mercados del partido y gasta de 1 a 6 créditos más** (ver «Pick alternativo»; se apaga con `ALT_PICK=off`). Se renuevan el día 1 |
 | Gemini | Cuota diaria y por minuto que cambia según el modelo (la ves en Google AI Studio). Si el primer modelo se agota, el bot prueba automáticamente un segundo. |
 
 > **Privacidad:** en el nivel gratuito de Gemini, Google puede usar lo que envías para mejorar sus productos. No escribas datos personales en el campo «Contexto adicional».
@@ -136,6 +161,7 @@ Tu bot estará en una URL como: `https://tipsterbot-pro.vercel.app`
 | `ODDS_PROPS_REGIONS` | Regiones para los mercados de jugador, los de mitad de baloncesto y el total de puntos de cada equipo de la NFL (por defecto `us`, donde las casas los publican; cada región extra gasta más créditos) |
 | `APP_TIMEZONE` | Zona horaria de las horas que muestra el bot (por defecto `America/Tegucigalpa`) |
 | `ANTHROPIC_API_KEY` | Usar **Claude** en lugar de Gemini (requiere saldo en console.anthropic.com). Si están las dos claves, manda Gemini |
+| `ALT_PICK` | `off` apaga el **pick alternativo** de otro mercado (el bot deja de buscar otros mercados y de gastar créditos extra de The Odds API cuando la confianza sale por debajo de 60 %). Si no la pones, la función está encendida |
 | `AI_PROVIDER` | `gemini` o `claude`: fuerza una de las dos cuando están las dos claves |
 | `FOOTBALL_API_KEY` | Clave de API-Football / API-Sports (de pago). **Ya no hace falta para la NBA, la NFL, la NHL ni la MLB.** Sirve para fútbol alternativo y para las ligas que la versión gratis no cubre (KHL, LMB, LIDOM, Euroliga…). Si la API gratis de la NHL o la MLB falla y tienes esta clave, el bot usa API-Sports como respaldo |
 
@@ -173,6 +199,7 @@ Tu bot estará en una URL como: `https://tipsterbot-pro.vercel.app`
 5. En **Baloncesto**, **Hockey**, **Béisbol** y **Americano** el uso es igual: elige los dos equipos (`Boston Bruins` y `Toronto Maple Leafs`, `New York Yankees` y `Boston Red Sox`, `Kansas City Chiefs` y `Philadelphia Eagles`). En los mercados de béisbol del pitcher, escribe el nombre del abridor. En el **hándicap (spread) de la NFL** la línea es la del local: `-3.5` si el local da 3.5 puntos.
 6. Si el mercado no tiene estadísticas gratis (córners, tarjetas, jugadores…), el bot lo avisa, **limita la confianza a 40 %** y no recomienda stake. Puedes pegar tus datos en «Contexto adicional» para que la IA los use, pero la confianza se queda en ese tope porque el bot no puede verificarlos.
 7. Pulsa **↗ Analizar partido ahora**. Verás la forma de cada equipo, las cuotas del mercado (si ya existen) y el pick recomendado.
+   Si la confianza del pick sale **por debajo de 60 %**, debajo de la recomendación verás **🔄 Alternativa de otro mercado**: el pick más sólido que encontró en los demás mercados del mismo partido, o el aviso de que ninguno llega a 60 %.
 8. Al terminar, **← Nuevo análisis** te lleva a la pantalla de inicio con todos los campos en blanco (deporte en Fútbol, mercado inicial).
 
 ### Listas de ligas y equipos (los menús)
@@ -311,6 +338,12 @@ tipsterbot-pwa/
 | `NHL (api-web.nhle.com) respondió con el error 403…` (o `MLB (statsapi.mlb.com)`) | La API pública no dejó pasar la consulta desde el servidor | Reintenta en unos minutos. Si sigue, avísame: tengo preparado un respaldo con `FOOTBALL_API_KEY` |
 | `…devolvió el calendario … en un formato que no reconozco` | La NHL o la MLB cambiaron cómo entregan los datos | Avísame con el mensaje completo para ajustar el bot |
 | `No hay un partido próximo programado…` | No hay un partido pendiente entre esos dos equipos en las competiciones cubiertas | Es normal: el bot analiza solo la forma reciente |
+| `…ninguno llega a 60 % de confianza…` (tarjeta «Alternativa de otro mercado») | El bot revisó los otros mercados del partido y ninguno sale sólido | No es una falla: lo más prudente es no apostar ese partido o esperar a tener más datos |
+| `No se buscó otro mercado: falta la variable ODDS_API_KEY…` | Sin cuotas no se pueden comparar los mercados | Agrega la clave de The Odds API en Vercel y haz **Redeploy** |
+| `No se buscó otro mercado: el análisis ya usó casi todo el tiempo…` (o `ya no quedaba tiempo`) | Vercel corta cada análisis a los 60 segundos y el principal tardó mucho | Vuelve a intentarlo; no se gastó ningún crédito extra y el análisis principal sale completo |
+| `The Odds API todavía no tiene cuotas de los otros mercados de este partido` | Las casas aún no publican esos mercados | Es normal lejos del partido; prueba más cerca de la fecha |
+| `No se pudo revisar los otros mercados…` · `La IA no devolvió una revisión válida…` | Falló la IA o una consulta al revisar los otros mercados (por ejemplo, la cuota de Gemini) | El análisis principal es válido igual; espera un minuto y reintenta |
+| `El pick alternativo solo funciona con los datos gratuitos…` | El análisis salió del respaldo de pago (API-Sports) | Es normal: ahí no se revisan otros mercados |
 
 ---
 
