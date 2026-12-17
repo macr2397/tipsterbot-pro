@@ -2744,21 +2744,56 @@ async function bdlList(path, params, maxPages, base = BDL_BASE) {
   return { rows, truncated: true };
 }
 
+// BALLDONTLIE puede traer el MISMO nombre en dos filas con id distinto (la franquicia actual y una fila antigua o duplicada)
+// o una fila repetida por la paginación. Sin esto el bot decía «"Denver Nuggets" puede ser Denver Nuggets o Denver Nuggets».
+// Se juntan en UN solo equipo: se queda la fila más completa (con conferencia y división) y, si empatan, la de id más bajo
+// (las franquicias actuales van primero), y en `ids` se guardan los ids de todas las filas para pedir los partidos de cada
+// una y no perder ninguno (ver mergeGameIds).
+function mergeSameNameTeams(list) {
+  const groups = new Map();
+  for (const t of list) {
+    const k = norm(t.name);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(t);
+  }
+  const rank = t => (t.conference ? 2 : 0) + (t.division ? 1 : 0);
+  const num = v => (Number.isFinite(Number(v)) ? Number(v) : Infinity);
+  return [...groups.values()].map(g => {
+    const best = g.slice().sort((a, b) => rank(b) - rank(a) || num(a.id) - num(b.id))[0];
+    return { ...best, ids: [...new Set([best.id, ...g.map(x => x.id)])] };
+  });
+}
+
+// Todos los ids con los que la API conoce a un equipo (casi siempre uno solo).
+const teamIds = t => (t.ids && t.ids.length ? t.ids : [t.id]);
+
+// Los partidos de la versión repetida de un equipo se cuentan como del equipo que se eligió (mismo id).
+function mergeGameIds(games, ...teams) {
+  const map = new Map();
+  for (const t of teams) for (const i of teamIds(t)) if (i !== t.id) map.set(i, t.id);
+  if (!map.size) return games;
+  const fix = x => (map.has(x.id) ? { ...x, id: map.get(x.id) } : x);
+  return games.map(g => (map.has(g.home.id) || map.has(g.away.id) ? { ...g, home: fix(g.home), away: fix(g.away) } : g));
+}
+
 const bdlTeams = () =>
   memo("bdl:teams", 12 * 3600e3, async () => {
     const { rows } = await bdlList("/teams", {}, 2);
-    const list = rows
-      .filter(t => t && t.id != null && (t.full_name || t.name))
-      .map(t => ({
-        id: t.id,
-        name: t.full_name || [t.city, t.name].filter(Boolean).join(" "),
-        shortName: t.name || "",
-        tla: t.abbreviation || "",
-        city: t.city || "",
-        conference: t.conference || "",
-        logo: null,
-        country: null
-      }));
+    const list = mergeSameNameTeams(
+      rows
+        .filter(t => t && t.id != null && (t.full_name || t.name))
+        .map(t => ({
+          id: t.id,
+          name: t.full_name || [t.city, t.name].filter(Boolean).join(" "),
+          shortName: t.name || "",
+          tla: t.abbreviation || "",
+          city: t.city || "",
+          conference: t.conference || "",
+          division: t.division || "",
+          logo: null,
+          country: null
+        }))
+    );
     // Si la lista incluyera equipos que no son de la NBA actual (sin conferencia), se dejan solo los que la tienen.
     const nba = list.filter(t => t.conference);
     return nba.length >= 20 ? nba : list;
@@ -2831,7 +2866,8 @@ function pickNbaTeam(teams, input, alias = NBA_ALIAS, esCities = NBA_ES) {
     .sort((a, b) => b.s - a.s);
   if (!scored.length) return null;
   const top = scored[0];
-  const tied = scored.filter(x => x.s === top.s);
+  // Empatados con el MISMO nombre no es una duda: es el mismo equipo repetido en la lista (ver mergeSameNameTeams).
+  const tied = [...new Map(scored.filter(x => x.s === top.s).map(x => [norm(x.t.name), x])).values()];
   if (tied.length > 1)
     throw new AppError('"' + clean(input, 40) + '" puede ser ' + tied.map(x => x.t.name).join(" o ") + ". Escribe el nombre completo.", 400);
   return {
@@ -3102,7 +3138,10 @@ async function loadNbaFree(cfg, { team1, team2, mkc }) {
   /* 2. Partidos de los dos equipos en UNA consulta (últimos 40 días y próximos 14): el plan gratis solo deja
         5 consultas por minuto. De ahí salen los últimos 5 terminados, el descanso y el próximo partido. */
   const today = etDate(nowMs);
-  const all = await bdlWindowGames([t1.id, t2.id], addDays(today, -NBA_DAYS_BACK), addDays(today, NBA_DAYS_AHEAD));
+  const all = mergeGameIds(
+    await bdlWindowGames([...new Set([...teamIds(t1), ...teamIds(t2)])], addDays(today, -NBA_DAYS_BACK), addDays(today, NBA_DAYS_AHEAD)),
+    t1, t2
+  );
   let g1 = nbaLastFive(all, t1.id);
   let g2 = nbaLastFive(all, t2.id);
   const noRows = t => new AppError(
@@ -3679,18 +3718,21 @@ const NFL_ES = [
 const nflTeams = () =>
   memo("bdl:nfl:teams", 12 * 3600e3, async () => {
     const { rows } = await bdlList("/teams", {}, 2, NFL_BASE);
-    const list = rows
-      .filter(t => t && t.id != null && (t.full_name || t.name))
-      .map(t => ({
-        id: t.id,
-        name: t.full_name || [t.location, t.name].filter(Boolean).join(" "),
-        shortName: t.name || "",
-        tla: t.abbreviation || "",
-        city: t.location || "",
-        conference: t.conference || "",
-        logo: null,
-        country: null
-      }));
+    const list = mergeSameNameTeams(
+      rows
+        .filter(t => t && t.id != null && (t.full_name || t.name))
+        .map(t => ({
+          id: t.id,
+          name: t.full_name || [t.location, t.name].filter(Boolean).join(" "),
+          shortName: t.name || "",
+          tla: t.abbreviation || "",
+          city: t.location || "",
+          conference: t.conference || "",
+          division: t.division || "",
+          logo: null,
+          country: null
+        }))
+    );
     // Si la lista incluyera equipos que no son de la NFL actual (sin conferencia), se dejan solo los que la tienen.
     const nfl = list.filter(t => t.conference);
     return nfl.length >= 28 ? nfl : list;
@@ -3825,7 +3867,8 @@ async function loadNflFree(cfg, { team1, team2, mkc }) {
   const today = etDate(nowMs);
   const seasons = nflSeasons(nowMs);
   const span = seasons.slice().reverse().join(" y ");
-  const { games: all, truncated } = await nflSeasonGames([t1.id, t2.id], seasons);
+  const { games: rawGames, truncated } = await nflSeasonGames([...new Set([...teamIds(t1), ...teamIds(t2)])], seasons);
+  const all = mergeGameIds(rawGames, t1, t2);
   if (truncated)
     avisos.push("BALLDONTLIE devolvió más partidos de los que se pudieron leer: la lista puede estar incompleta y faltar partidos recientes.");
   let g1 = nflLastFive(all, t1.id);
