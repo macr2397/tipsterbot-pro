@@ -21,7 +21,7 @@ Bot de análisis de apuestas deportivas con **datos reales** e **IA**. Funciona 
 ### Qué cubre la versión gratis
 
 - **Fútbol de estas 12 competiciones:** Premier League, Championship, La Liga, Bundesliga, Serie A, Ligue 1, Eredivisie, Primeira Liga, Brasileirão, Champions League, Eurocopa y Mundial. **En los menús de la app hoy aparecen 9** (todas menos Brasileirão, Eurocopa y Mundial, que se agregan al menú cuando tengan partidos).
-- **NBA (baloncesto):** últimos 5 partidos de cada equipo, días de descanso y cuotas del mercado que elijas (ganador, total de puntos, mitades, jugadores). Los 30 equipos están en el menú, con su nombre en inglés (Los Angeles Lakers, Boston Celtics…); la liga NBA ya viene elegida.
+- **NBA (baloncesto):** últimos 5 partidos de cada equipo, días de descanso y cuotas del mercado que elijas (ganador, hándicap (spread), total de puntos, mitades, jugadores). Los 30 equipos están en el menú, con su nombre en inglés (Los Angeles Lakers, Boston Celtics…); la liga NBA ya viene elegida.
 - **NFL (fútbol americano):** últimos 5 partidos de cada equipo (con el marcador oficial y si se decidió en prórroga), si llegan de **semana corta** (menos de 6 días) o de **semana libre (bye)**, y cuotas del mercado que elijas: ganador, hándicap (spread), total de puntos y total de puntos de cada equipo. Los datos salen de **BALLDONTLIE** con **la misma clave de la NBA**. En la pantalla el deporte se llama **Americano**: los 32 equipos están en el menú (Kansas City Chiefs, Philadelphia Eagles…) y la liga NFL ya viene elegida. **Entre el Super Bowl (febrero) y el inicio de la temporada (septiembre) no hay partidos:** el bot avisa que la forma es vieja y limita la confianza a 25 %. En las primeras semanas de la temporada, la forma puede mezclar partidos del año pasado (el bot lo avisa).
 - **NHL (hockey):** últimos 5 partidos de cada equipo (con el marcador oficial y si se decidió en prórroga o penales), días de descanso y cuotas del mercado que elijas. Los datos salen de la API pública de la NHL (no pide clave). Los 32 equipos están en el menú (Boston Bruins, Toronto Maple Leafs…); la liga NHL ya viene elegida.
 - **MLB (béisbol):** últimos 5 partidos de cada equipo de los últimos 40 días (con las entradas extra), los **abridores probables** cuando la MLB ya los anunció, y cuotas del mercado que elijas. Los datos salen de la API pública de la MLB (no pide clave). Los 30 equipos están en el menú (New York Yankees, Los Angeles Dodgers…); la liga MLB ya viene elegida. **La MLB está en receso de noviembre a marzo:** en esos meses el bot responde que el equipo no tiene partidos terminados en los últimos 40 días (es normal; justo después de la Serie Mundial puede analizar con datos viejos, avisarlo y limitar la confianza a 25 %) y vuelve a funcionar cuando empieza la temporada.
@@ -37,7 +37,7 @@ En la pantalla eliges el **Mercado** y el bot lo analiza con las estadísticas d
 | Deporte | Mercados |
 |---------|----------|
 | Fútbol (10) | 1X2, total de goles, doble oportunidad, BTTS, total de córners, hándicap, total de tarjetas, total de goles del 1er tiempo, total de fueras de juego, total de remates a puerta |
-| Baloncesto (7) | Ganador del partido, total de puntos, ganador 1ra mitad, total de puntos 1ra mitad y, de jugador: puntos, rebotes y bloqueos |
+| Baloncesto (8) | Ganador del partido, hándicap (spread), total de puntos, ganador 1ra mitad, total de puntos 1ra mitad y, de jugador: puntos, rebotes y bloqueos |
 | Béisbol (7) | Ganador, total de carreras, handicap (run line) y, de jugador: hits, home runs, bases totales y ponches del pitcher abridor |
 | Hockey (7) | Ganador (incluye prórroga y penales), handicap (puck line), total de goles, doble oportunidad (60 min) y, de jugador: remates a puerta, goles y puntos |
 | Americano / NFL (5) | Ganador del partido, hándicap (spread), total de puntos, total de puntos del local y total de puntos del visitante |
@@ -50,7 +50,7 @@ Qué datos gratis hay hoy para cada uno:
 | Fútbol: goles del 1er tiempo | Sí (marcador del descanso) | Si la casa lo publica |
 | Fútbol: córners y tarjetas | No (las APIs gratis no los traen) | Si la casa lo publica |
 | Fútbol: fueras de juego y remates a puerta | No | The Odds API no ofrece estos mercados |
-| NBA: ganador y total de puntos | Sí | Sí |
+| NBA: ganador, hándicap (spread) y total de puntos | Sí (el marcador final incluye la prórroga) | Sí, cuando las casas ya publicaron el partido |
 | NBA: mitades (ganador y total) | Sí, con los puntos por cuarto de BALLDONTLIE; si faltan, el bot lo avisa y baja la confianza | Si la casa lo publica (casas de EE. UU.) |
 | NBA: jugador (puntos, rebotes, bloqueos) | No | Si la casa lo publica (casas de EE. UU.) |
 | NHL: ganador (con prórroga y penales), hándicap (puck line), total de goles, doble oportunidad (60 min) | Sí (el total de goles no cuenta el gol del penal; la doble oportunidad usa el resultado a los 60 minutos) | Sí, cuando las casas ya publicaron el partido |
@@ -77,7 +77,7 @@ Cómo funciona, para que sepas qué esperar:
 | Deporte | Mercados que revisa como alternativa |
 |---------|--------------------------------------|
 | Fútbol | 1X2, total de goles, doble oportunidad, BTTS, hándicap y goles del 1er tiempo |
-| Baloncesto | Ganador, total de puntos y, si hay datos por cuarto, ganador y total de la 1ra mitad |
+| Baloncesto | Ganador, hándicap (spread), total de puntos y, si hay datos por cuarto, ganador y total de la 1ra mitad. **El hándicap y el total incluyen la prórroga (overtime)** |
 | Béisbol | Ganador, total de carreras y hándicap (run line) |
 | Hockey | Ganador, hándicap (puck line), total de goles y doble oportunidad a 60 minutos (su cuota es una **cuota justa de referencia**, no la de una casa: compárala con la de tu casa) |
 | Americano / NFL | Ganador, hándicap (spread), total de puntos, total de puntos del local y total de puntos del visitante. **Todos incluyen la prórroga (overtime)** |
@@ -196,7 +196,7 @@ Tu bot estará en una URL como: `https://tipsterbot-pro.vercel.app`
 2. Abre **Equipo Local** y **Equipo Visitante** y elige cada uno de la lista, por ejemplo `Arsenal` y `Chelsea`. Solo salen los equipos de la liga elegida, de la A a la Z; el equipo que ya elegiste en un menú aparece apagado en el otro. Si cambias de liga, los equipos se borran para que elijas de nuevo.
 3. Si pones primero al visitante, el bot acomoda local y visitante según el calendario oficial y te lo avisa.
 4. Elige el **Mercado** que quieres analizar. En los de jugador escribe el nombre (por ejemplo `LeBron James`); en los de totales, hándicap y jugador puedes escribir tu **Línea** (por ejemplo `2.5`) o dejarla vacía para usar la de las casas.
-5. En **Baloncesto**, **Hockey**, **Béisbol** y **Americano** el uso es igual: elige los dos equipos (`Boston Bruins` y `Toronto Maple Leafs`, `New York Yankees` y `Boston Red Sox`, `Kansas City Chiefs` y `Philadelphia Eagles`). En los mercados de béisbol del pitcher, escribe el nombre del abridor. En el **hándicap (spread) de la NFL** la línea es la del local: `-3.5` si el local da 3.5 puntos.
+5. En **Baloncesto**, **Hockey**, **Béisbol** y **Americano** el uso es igual: elige los dos equipos (`Boston Bruins` y `Toronto Maple Leafs`, `New York Yankees` y `Boston Red Sox`, `Kansas City Chiefs` y `Philadelphia Eagles`). En los mercados de béisbol del pitcher, escribe el nombre del abridor. En el **hándicap (spread) de la NFL y de la NBA** la línea es la del local: `-3.5` si el local da 3.5 puntos y `+3.5` si los recibe (el visitante tiene la línea contraria). Incluye la prórroga. Si la dejas vacía, el bot usa la línea principal de las casas.
 6. Si el mercado no tiene estadísticas gratis (córners, tarjetas, jugadores…), el bot lo avisa, **limita la confianza a 40 %** y no recomienda stake. Puedes pegar tus datos en «Contexto adicional» para que la IA los use, pero la confianza se queda en ese tope porque el bot no puede verificarlos.
 7. Pulsa **↗ Analizar partido ahora**. Verás la forma de cada equipo, las cuotas del mercado (si ya existen) y el pick recomendado.
    Si la confianza del pick sale **por debajo de 60 %**, debajo de la recomendación verás **🔄 Alternativa de otro mercado**: el pick más sólido que encontró en los demás mercados del mismo partido, o el aviso de que ninguno llega a 60 %.
