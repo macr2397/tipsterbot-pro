@@ -321,6 +321,12 @@ const MARKETS = {
       pick: "Gana el local (1)", alt: "Más de 220.5 puntos totales"
     },
     {
+      id: "handicap", label: "Hándicap (spread)", kind: "handicap", stat: "puntos", cols: ["1", "2"],
+      odds: { src: "board", key: "spreads" }, aliases: ["handicap", "spread", "handicap spread"],
+      rules: "Spread: al favorito se le restan puntos y al otro se le suman, y se compara con el resultado final, prórroga incluida. La «línea» es la del local: -5.5 significa que el local da 5.5 puntos (para ganar la apuesta tiene que ganar por 6 o más) y +5.5 que los recibe; el visitante tiene la línea contraria. En la NBA las líneas suelen ir de 1 a 15 puntos y la ventaja de local suele valer unos 2 a 3 puntos.",
+      pick: "Local -5.5 (spread)", alt: "Visitante +5.5 (spread)"
+    },
+    {
       id: "puntos", label: "Total de puntos (Over/Under)", kind: "total", stat: "puntos", autoStep: 5, cols: OU,
       odds: { src: "board", key: "totals" }, aliases: ["total de puntos"],
       rules: "Puntos de los dos equipos sumados, prórroga incluida (la gran mayoría de las casas). En la NBA la línea suele estar entre 210 y 240.",
@@ -3798,6 +3804,8 @@ const NFL_NOTE =
   "Con los datos gratuitos de la NFL NO hay lesiones, alineaciones, mariscal de campo titular, clima ni estadísticas de jugadores o de yardas, " +
   "y en la NFL el mariscal de campo y las bajas pesan muchísimo: avísalo en 'alertas', usa solo lo que el usuario escriba en " +
   "'contexto_del_usuario' y baja la confianza. Si 'descanso_y_calendario' indica semana corta o que viene de una semana libre (bye), tenlo en cuenta. " +
+  "Los marcadores de los últimos partidos son los FINALES y ya incluyen la prórroga (overtime, marcados «OT»), igual que los mercados de ganador, " +
+  "hándicap (spread) y total de puntos, tanto del partido como de cada equipo: un partido que se decide en tiempo extra suma esos puntos al total. " +
   "Si 'avisos_de_datos' dice que la forma mezcla partidos de la temporada pasada, no los trates como la forma actual.";
 
 /* ── Todo junto (misma forma de respuesta que loadNbaFree) ───────────── */
@@ -4096,8 +4104,8 @@ function parseAnalysis(raw, cut, who) {
   }
 }
 
-// Devuelve { analisis, ia } (ia = modelo que respondió).
-async function claudeAnalysis(cfg, userMsg, t0) {
+// Devuelve { analisis, ia } (ia = modelo que respondió). system = otro mensaje de sistema (el pick alternativo usa el suyo).
+async function claudeAnalysis(cfg, userMsg, t0, system) {
   const key = process.env.ANTHROPIC_API_KEY;
   if (!key) throw new AppError("Falta la variable ANTHROPIC_API_KEY en Vercel.", 500);
   const model = process.env.ANTHROPIC_MODEL || DEFAULT_MODEL;
@@ -4117,7 +4125,7 @@ async function claudeAnalysis(cfg, userMsg, t0) {
     body: JSON.stringify({
       model,
       max_tokens: MAX_OUTPUT_TOKENS,
-      system: systemPrompt(cfg),
+      system: system || systemPrompt(cfg),
       messages: [{ role: "user", content: userMsg }]
     })
   };
@@ -4209,8 +4217,8 @@ async function geminiOnce(model, key, system, userMsg, thinking, ms) {
   return { ok: false, status: res.status, message: String((e && e.message) || "").slice(0, 300) };
 }
 
-// Devuelve { analisis, ia } (ia = modelo que respondió).
-async function geminiAnalysis(cfg, userMsg, t0) {
+// Devuelve { analisis, ia } (ia = modelo que respondió). system = otro mensaje de sistema (el pick alternativo usa el suyo).
+async function geminiAnalysis(cfg, userMsg, t0, system) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new AppError("Falta la variable GEMINI_API_KEY en Vercel.", 500);
 
@@ -4218,7 +4226,7 @@ async function geminiAnalysis(cfg, userMsg, t0) {
   if (left() < 8000)
     throw new AppError("Las consultas de datos tardaron demasiado y no quedó tiempo para el análisis. Intenta de nuevo.", 504);
 
-  const system = systemPrompt(cfg);
+  const sysText = system || systemPrompt(cfg);
   const models = geminiModels();
   // Con otro modelo de respaldo por probar, el primero no se gasta todo el tiempo (25 s como máximo):
   // si Gemini se cuelga, aún queda margen para que el siguiente modelo conteste.
@@ -4233,16 +4241,16 @@ async function geminiAnalysis(cfg, userMsg, t0) {
     if (i > 0 && left() < 10000) break;
 
     let thinking = true;
-    let r = await geminiOnce(model, key, system, userMsg, thinking, ms(i));
+    let r = await geminiOnce(model, key, sysText, userMsg, thinking, ms(i));
     // Algunos modelos no aceptan el nivel de razonamiento: se repite sin ese campo.
     if (!r.ok && r.status === 400 && /think/i.test(r.message) && !/api key/i.test(r.message)) {
       thinking = false;
-      r = await geminiOnce(model, key, system, userMsg, thinking, ms(i));
+      r = await geminiOnce(model, key, sysText, userMsg, thinking, ms(i));
     }
     // Falla pasajera de Google: un reintento (no si ya se pasó del tiempo: ahí se pasa al siguiente modelo).
     if (!r.ok && !r.timedOut && r.status >= 500 && left() > 20000) {
       await sleep(1500);
-      r = await geminiOnce(model, key, system, userMsg, thinking, ms(i));
+      r = await geminiOnce(model, key, sysText, userMsg, thinking, ms(i));
     }
 
     if (!r.ok) {
@@ -4290,6 +4298,318 @@ function aiProvider() {
 async function aiAnalysis(provider, cfg, payload, info, t0) {
   const userMsg = buildUserMsg(cfg, payload, info);
   return provider === "gemini" ? geminiAnalysis(cfg, userMsg, t0) : claudeAnalysis(cfg, userMsg, t0);
+}
+
+// Lo mismo con un mensaje de sistema y un mensaje de usuario ya armados (pick alternativo).
+async function aiAsk(provider, cfg, system, userMsg, t0) {
+  return provider === "gemini" ? geminiAnalysis(cfg, userMsg, t0, system) : claudeAnalysis(cfg, userMsg, t0, system);
+}
+
+/* ══ PICK ALTERNATIVO (otros mercados del mismo partido) ═══════════════════════════════════════════════
+   Cuando el pick del mercado elegido sale con menos de 60 % de confianza, el bot revisa los DEMÁS mercados de ese partido
+   (los que tienen estadísticas gratuitas y cuotas publicadas), calcula la probabilidad implícita de cada opción sin el margen
+   de la casa y le pide a la IA la selección más sólida de cada mercado. Se queda con la mejor si llega a 60 %; si ninguna llega,
+   lo dice. The Odds API cobra 1 crédito por mercado revisado (de 1 a 6 en total) y solo cuando hace falta; las estadísticas
+   se calculan con los mismos últimos 5 partidos, sin consultas nuevas a las APIs de datos.
+   Todo lo que devuelve la IA se valida contra los datos reales: no puede inventar un mercado, una opción ni una cuota. */
+
+const ALT_MIN_CONF = 60;         // por debajo de esta confianza se busca otro mercado (y es el mínimo que debe tener la alternativa)
+const ALT_MIN_IMPLIED = 40;      // una selección que las casas dan por debajo de este % no se presenta como pick seguro
+const ALT_LOW_IMPLIED_CAP = 55;  // tope de confianza de esa selección
+const ALT_MIN_MS_LEFT = 24000;   // tiempo que debe quedar (cuotas + IA) para intentarlo
+const ALT_AI_MIN_MS = 14000;     // tiempo que debe quedar cuando ya están las cuotas y falta la IA
+const ALT_ODDS_MS = 13000;       // lo máximo que se espera por las cuotas de cada mercado
+const ALT_DEFAULT_MAX_CONF = 75; // tope de confianza si el deporte no define maxConf (fútbol)
+const ALT_MAX_MARKETS = 6;       // tope de mercados que se revisan (cuida los créditos de The Odds API)
+
+// ALT_PICK=off en Vercel apaga la función (el análisis sale igual que antes, sin esta parte).
+const altEnabled = () => !/^(off|no|0|false|apagado|desactivado)$/i.test(String(process.env.ALT_PICK || "").trim());
+
+const altCap = cfg => Math.min(100, Number.isFinite(cfg.maxConf) ? cfg.maxConf : ALT_DEFAULT_MAX_CONF);
+
+// Lo que se cuenta en cada mercado: "goles", "puntos", "carreras"…
+const altNoun = (cfg, m) =>
+  m.stat === "goles_1t" ? "goles en el primer tiempo" : m.stat === "puntos_1t" ? "puntos en la primera mitad" : cfg.unidadKey;
+// "(run line)", "(puck line)", "(spread)" del nombre del mercado; si no tiene, "hándicap".
+const altHandicapName = m => {
+  const x = /\(([^)]+)\)/.exec(m.label || "");
+  return x ? x[1] : "hándicap";
+};
+
+// La selección escrita como la leería una persona ("Más de 2.5 goles", "Chiefs -3.5 (spread)").
+function altSelectionText(cfg, m, col, linea, names) {
+  const [n1, n2] = names;
+  const L = linea !== null && linea !== undefined && Number.isFinite(linea) ? linea : null;
+  if (m.kind === "winner3") return col === "1" ? "Victoria de " + n1 : col === "2" ? "Victoria de " + n2 : "Empate";
+  if (m.kind === "winner2") return "Gana " + (col === "1" ? n1 : n2);
+  if (m.kind === "winner_h1")
+    return col === "1" ? "Gana " + n1 + " la primera mitad" : col === "2" ? "Gana " + n2 + " la primera mitad" : "Empate en la primera mitad";
+  if (m.kind === "total" && L !== null) {
+    const who = m.team === "home" ? n1 + ": " : m.team === "away" ? n2 + ": " : "";
+    return who + (col === "MAS" ? "Más de " : "Menos de ") + L + " " + altNoun(cfg, m);
+  }
+  if (m.kind === "handicap" && L !== null)
+    return (col === "1" ? n1 + " " + signed(L) : n2 + " " + signed(-L)) + " (" + altHandicapName(m) + ")";
+  if (m.kind === "btts") return "Ambos equipos marcan: " + (col === "SI" ? "Sí" : "No");
+  if (m.kind === "dc")
+    return col === "1X" ? n1 + " o empate (1X)" : col === "X2" ? n2 + " o empate (X2)" : n1 + " o " + n2 + ", sin empate (12)";
+  return m.label + ": " + col;
+}
+
+// Los otros mercados del deporte que se pueden revisar: con cuotas en The Odds API y con estadísticas gratuitas
+// (se comprueba ANTES de pedir cuotas, para no gastar créditos en un mercado que no se podría analizar).
+function altCandidates(cfg, mk, rows1, rows2, names) {
+  const ok = [];
+  const sinDatos = [];
+  for (const m of MARKETS[cfg.key] || []) {
+    if (m.id === mk.id || m.kind === "prop" || !m.odds) continue;
+    const st = marketStats(m, { rows1, rows2, line: null, lineSrc: null, player: "", names });
+    if (st.datos === "sin_datos") sinDatos.push(m.label);
+    else ok.push(m);
+  }
+  return { ok: ok.slice(0, ALT_MAX_MARKETS), sinDatos };
+}
+
+// Cuotas y probabilidad de cada opción de un mercado: la mejor cuota (y su casa) y la probabilidad media de las casas sin margen.
+// La doble oportunidad de hockey no tiene cuotas de casa: sale del 1X2 a 60 minutos y su cuota es una cuota justa de REFERENCIA.
+function altOptions(m, od) {
+  const casas = Object.keys(od.cuotas || {}).length;
+  if (!casas || !od.cols) return null;
+  if (m.kind === "dc" && m.ref3) {
+    const dc = dcFrom3way(impliedProbs(od.cuotas, od.cols));
+    if (!dc) return null;
+    return {
+      casas,
+      opciones: ["1X", "12", "X2"].map(c => ({ col: c, prob: dc[c].probabilidad_pct, cuota: dc[c].cuota_justa, casa: null, referencia: true }))
+    };
+  }
+  const probs = impliedProbs(od.cuotas, od.cols, impliedTotal(m));
+  if (!probs) return null;
+  const opciones = [];
+  for (const c of od.cols) {
+    const b = bestFor(od.cuotas, c);
+    if (b && Number.isFinite(probs[c])) opciones.push({ col: c, prob: probs[c], cuota: b.valor, casa: b.casa, referencia: false });
+  }
+  return opciones.length >= 2 ? { casas, opciones } : null;
+}
+
+// El bloque de un mercado para la IA (reglas, línea, opciones con cuotas y probabilidades, estadísticas) y lo que el servidor
+// necesita para validar la respuesta. null si el mercado no se puede revisar.
+function altEvidence(cfg, m, od, rows1, rows2, names) {
+  const o = altOptions(m, od);
+  if (!o) return null;
+  const linea = od.linea !== undefined && od.linea !== null && Number.isFinite(od.linea) ? od.linea : null;
+  if ((m.kind === "total" || m.kind === "handicap") && linea === null) return null;
+  const st = marketStats(m, { rows1, rows2, line: linea, lineSrc: "cuotas", player: "", names });
+  if (st.datos === "sin_datos") return null;
+  const p = st.payload;
+  const opciones = o.opciones.map(x => ({
+    ...x,
+    texto: altSelectionText(cfg, m, x.col, linea, names)
+  }));
+  const ev = { mercado_id: m.id, mercado: m.label, tipo: p.tipo, reglas: p.reglas };
+  if (linea !== null) ev.linea = linea;
+  ev.casas_con_cuotas = o.casas;
+  ev.opciones = opciones.map(x => {
+    const r = { pick_col: x.col, seleccion: x.texto, mejor_cuota: x.cuota };
+    if (x.casa) r.casa = x.casa;
+    r.probabilidad_implicita_pct = x.prob;
+    if (x.referencia) r.nota = "cuota justa calculada como referencia: no es una cuota de una casa";
+    return r;
+  });
+  ev.datos = st.datos;
+  if (p.aviso_de_datos) ev.aviso_de_datos = p.aviso_de_datos;
+  ev.estadisticas = p.estadisticas;
+  return { ev, m, linea, datos: st.datos, opciones };
+}
+
+function altSystemPrompt(cfg) {
+  return (
+    "Eres un tipster profesional de " + cfg.nombre + " con 15 años de experiencia. " +
+    "El usuario eligió un mercado y su análisis salió con POCA confianza (menos de " + ALT_MIN_CONF + " %). " +
+    "Tu tarea ahora es revisar los OTROS mercados del MISMO partido ('mercados_candidatos') y, de cada uno, elegir la selección más sólida " +
+    "y decir con qué confianza se cumpliría; después el sistema se queda con la mejor. " +
+    "Analizas SOLO con los datos que recibes: la forma de los últimos 5 partidos, las estadísticas ya calculadas de cada mercado ('estadisticas') " +
+    "y las cuotas reales ('opciones'). No inventes lesiones, noticias, alineaciones, estadísticas ni cuotas. " +
+    (cfg.nota ? cfg.nota + " " : "") +
+    "Reglas: (1) La confianza es tu estimación honesta de que esa selección se cumpla; no la subas para tener algo que ofrecer. " +
+    "Si ningún mercado tiene una selección clara, pon confianzas bajas (50 o menos): es una respuesta válida y útil. " +
+    "(2) Cinco partidos son una muestra pequeña: la confianza no pasa de " + altCap(cfg) + ". " +
+    "(3) Compara cada selección con su 'probabilidad_implicita_pct' (la de las casas, sin margen): si tu confianza es mucho mayor, " +
+    "di en 'razon' qué datos lo justifican; una selección con menos de " + ALT_MIN_IMPLIED + " % de probabilidad implícita no pasa de " + ALT_LOW_IMPLIED_CAP + ". " +
+    "(4) Si 'datos' de un mercado es 'parciales', su confianza no pasa de " + PARTIAL_DATA_MAX_CONF + "; dilo en 'riesgos'. " +
+    "(5) Cada mercado se evalúa con SU propio bloque de estadísticas: no mezcles datos de un mercado con los de otro. " +
+    "(6) Si una cuota trae la nota de que es de referencia, no la presentes como la cuota de una casa. " +
+    "(7) No evalúes el mercado del análisis principal (ya salió con poca confianza). " +
+    "Devuelves un objeto en 'evaluaciones' por cada mercado candidato, con 'mercado_id' igual al recibido y 'pick_col' igual a una de las 'pick_col' de sus 'opciones'. " +
+    "Respondes ÚNICAMENTE con un objeto JSON válido, sin texto adicional, sin markdown y sin backticks."
+  );
+}
+
+function altUserMsg(base, principal, candidatos) {
+  const schema = {
+    resumen: "1-2 frases: por qué el mercado elegido quedó flojo y qué muestran los otros mercados",
+    evaluaciones: [{
+      mercado_id: "el mercado_id de un mercado candidato",
+      pick_col: "la pick_col de la opción elegida de ese mercado",
+      confianza: 55,
+      razon: "1-2 frases con los datos que apoyan esa selección",
+      riesgos: ["lo que puede salir mal"]
+    }]
+  };
+  return (
+    "Revisa los otros mercados de este partido con los datos reales y devuelve el JSON.\n\n" +
+    "DATOS REALES:\n" + JSON.stringify({ ...base, analisis_principal: principal, mercados_candidatos: candidatos }, null, 2) + "\n\n" +
+    "Esquema a completar (un objeto en 'evaluaciones' por cada mercado candidato):\n" + JSON.stringify(schema, null, 2)
+  );
+}
+
+const nivelOf = c => (c >= 70 ? "strong" : c >= 55 ? "medium" : "risky");
+
+// De lo que contestó la IA, solo vale lo que coincide con los datos: un mercado revisado, una opción de ese mercado y una confianza
+// dentro de los topes. De cada mercado se toma una sola evaluación (la de más confianza). Devuelve la lista ordenada, la mejor primero.
+function altRank(cfg, evid, ai) {
+  const cap = altCap(cfg);
+  const byId = new Map(evid.map(e => [e.ev.mercado_id, e]));
+  const byName = new Map(evid.map(e => [norm(e.ev.mercado), e]));
+  const best = new Map();
+  for (const x of Array.isArray(ai && ai.evaluaciones) ? ai.evaluaciones : []) {
+    if (!x || typeof x !== "object") continue;
+    // El mercado se reconoce por su id; si la IA puso el nombre en su lugar, también vale (es el mismo mercado de la lista).
+    const e = byId.get(String(x.mercado_id == null ? "" : x.mercado_id).trim()) ||
+      byName.get(norm(x.mercado_id)) || byName.get(norm(x.mercado));
+    if (!e) continue;
+    const col = String(x.pick_col == null ? "" : x.pick_col).trim().toUpperCase();
+    const opt = e.opciones.find(o => o.col.toUpperCase() === col);
+    if (!opt) continue;
+    const raw = parseFloat(String(x.confianza).replace(",", "."));
+    if (!Number.isFinite(raw)) continue;
+    let conf = Math.min(Math.max(0, Math.min(100, Math.round(raw))), cap);
+    if (e.datos === "parciales") conf = Math.min(conf, PARTIAL_DATA_MAX_CONF);
+    if (opt.prob < ALT_MIN_IMPLIED) conf = Math.min(conf, ALT_LOW_IMPLIED_CAP);
+    const cur = best.get(e.m.id);
+    if (cur && cur.confianza >= conf) continue;
+    best.set(e.m.id, {
+      e, opt, confianza: conf,
+      razon: clean(x.razon, 500) || null,
+      riesgos: (Array.isArray(x.riesgos) ? x.riesgos : []).map(r => clean(r, 180)).filter(Boolean).slice(0, 3)
+    });
+  }
+  return [...best.values()].sort((a, b) => b.confianza - a.confianza || b.opt.prob - a.opt.prob);
+}
+
+// Una fila ya validada, como la devuelve la API.
+function altRow(r, withReason) {
+  const o = {
+    mercado_id: r.e.m.id,
+    mercado: r.e.m.label,
+    seleccion: r.opt.texto,
+    linea: r.e.linea,
+    col: r.opt.col,
+    cuota: r.opt.cuota,
+    casa: r.opt.casa,
+    referencia: r.opt.referencia,
+    prob_implicita: r.opt.prob,
+    confianza: r.confianza
+  };
+  if (withReason) {
+    o.nivel = nivelOf(r.confianza);
+    o.razon = r.razon;
+    o.riesgos = r.riesgos;
+  }
+  return o;
+}
+
+// Los datos del partido que ya se le dieron a la IA, sin lo que es propio del mercado elegido (cuotas, estadísticas, línea…).
+const ALT_DROP = [
+  "mercado_de_interes", "cuota_objetivo_del_usuario", "mercado_de_las_cuotas", "cuotas_por_casa", "cuotas_1X2_por_casa",
+  "mercado_analizado", "probabilidades_implicitas_sin_margen_pct", "doble_oportunidad_a_partir_del_1X2", "prediccion_api_football"
+];
+const altBase = payload => Object.fromEntries(Object.entries(payload).filter(([k]) => !ALT_DROP.includes(k)));
+
+// Busca el pick alternativo. NUNCA lanza error: pase lo que pase, el análisis principal se entrega igual.
+//   estado: "sugerida" (hay un pick con 60 % o más) · "sin_alternativa" (se revisó y ninguno llega) ·
+//           "no_buscada" (no se pudo intentar y se dice por qué) · "error" (falló algo al revisar)
+async function buildAlternative({ provider, cfg, mk, data, t1, t2, s1, s2, base, principal, conf, t0 }) {
+  const left = () => TOTAL_BUDGET_MS - (Date.now() - t0);
+  const out = (estado, motivo, extra) => ({ estado, umbral: ALT_MIN_CONF, motivo, revisados: [], no_revisados: [], ...(extra || {}) });
+  const names = [t1.name, t2.name];
+  try {
+    if (data.planLimited)
+      return out("no_buscada", "No se buscó otro mercado: los últimos partidos son muy viejos (fuera de temporada) y con esos datos ningún mercado sale seguro.");
+    if (data.altOdds === undefined)
+      return out("no_buscada", "El pick alternativo solo funciona con los datos gratuitos (football-data.org, BALLDONTLIE, NHL o MLB + The Odds API); con API-Sports no está disponible.");
+    if (!process.env.ODDS_API_KEY)
+      return out("no_buscada", "No se buscó otro mercado: falta la variable ODDS_API_KEY en Vercel, y sin cuotas no se pueden comparar los mercados.");
+    if (!data.altOdds)
+      return out("no_buscada", "No se buscó otro mercado: no hay un partido próximo programado con cuotas publicadas.");
+    if (left() < ALT_MIN_MS_LEFT)
+      return out("no_buscada", "No se buscó otro mercado: el análisis ya usó casi todo el tiempo disponible. Vuelve a intentarlo.");
+
+    const { ok, sinDatos } = altCandidates(cfg, mk, s1.ultimos5, s2.ultimos5, names);
+    const noRev = sinDatos.map(l => ({ mercado: l, motivo: "sin estadísticas gratuitas" }));
+    if (!ok.length)
+      return out("no_buscada", "No hay otros mercados con estadísticas gratuitas para comparar en este deporte.", { no_revisados: noRev });
+
+    /* 1. Cuotas de cada mercado, todas a la vez (cada una con su límite de tiempo) */
+    const got = await Promise.all(ok.map(async m => {
+      try {
+        const od = await withDeadline(data.altOdds(m, null), ALT_ODDS_MS, "timeout");
+        return { m, od: od === "timeout" ? null : od, tarde: od === "timeout" };
+      } catch (e) {
+        return { m, od: null, err: redactSecrets(e && e.message) };
+      }
+    }));
+
+    /* 2. Bloques para la IA */
+    const evid = [];
+    const firstWhy = [];
+    for (const g of got) {
+      const e = g.od && Object.keys(g.od.cuotas || {}).length ? altEvidence(cfg, g.m, g.od, s1.ultimos5, s2.ultimos5, names) : null;
+      if (e) {
+        evid.push(e);
+      } else {
+        noRev.push({ mercado: g.m.label, motivo: g.tarde ? "las cuotas tardaron demasiado" : "sin cuotas publicadas" });
+        const why = g.od && g.od.avisos && g.od.avisos[0];
+        if (why && !firstWhy.includes(why)) firstWhy.push(why);
+      }
+    }
+    if (!evid.length)
+      return out(
+        "no_buscada",
+        "The Odds API todavía no tiene cuotas de los otros mercados de este partido" + (firstWhy.length ? ": " + redactSecrets(firstWhy[0]) : "."),
+        { no_revisados: noRev }
+      );
+
+    /* 3. La IA elige la selección más sólida de cada mercado */
+    if (left() < ALT_AI_MIN_MS)
+      return out("no_buscada", "No se buscó otro mercado: ya no quedaba tiempo para el análisis. Vuelve a intentarlo.", { no_revisados: noRev });
+    const ai = await aiAsk(provider, cfg, altSystemPrompt(cfg), altUserMsg(base, principal, evid.map(e => e.ev)), t0);
+    const ranking = altRank(cfg, evid, ai.analisis);
+    const resumen = clean(ai.analisis && ai.analisis.resumen, 400) || null;
+    const revisados = ranking.map(r => altRow(r, false));
+    const common = { resumen, revisados, no_revisados: noRev, ia: ai.ia };
+
+    if (!ranking.length)
+      return out("error", "La IA no devolvió una revisión válida de los otros mercados. Intenta de nuevo.", common);
+    const top = ranking[0];
+    const n = ranking.length;
+    if (top.confianza >= ALT_MIN_CONF && top.confianza > conf)
+      return out(
+        "sugerida",
+        "El pick elegido quedó en " + conf + " % (menos de " + ALT_MIN_CONF + " %). Revisé " + n + (n === 1 ? " mercado más" : " mercados más") +
+          " del mismo partido y este es el más sólido.",
+        { ...common, pick: altRow(top, true) }
+      );
+    return out(
+      "sin_alternativa",
+      "El pick elegido quedó en " + conf + " %. Revisé " + n + (n === 1 ? " mercado más" : " mercados más") + " del mismo partido y ninguno llega a " +
+        ALT_MIN_CONF + " % de confianza (el mejor: " + top.e.m.label + ", " + top.confianza + " %). Lo más prudente es no apostar este partido o esperar a tener más datos.",
+      common
+    );
+  } catch (e) {
+    return out("error", "No se pudo revisar los otros mercados: " + redactSecrets(e && e.message));
+  }
 }
 
 /* ══ HANDLER ═══════════════════════════════════════════════════════════ */
@@ -4477,6 +4797,7 @@ export default async function handler(req, res) {
       provider, aiCfg, payload, { cols, mercadoCuotas, hasOdds, mk }, t0
     );
     const analisis = ai.analisis;
+    const aiAlertas = (Array.isArray(analisis.alertas) ? analisis.alertas : []).map(String); // las de la IA, antes de sumar las de los datos
 
     /* 5. Normalizar lo que devuelve Claude (no se confía en su formato) */
     const rawConf = parseFloat(String(analisis.confianza).replace(",", "."));
@@ -4500,6 +4821,22 @@ export default async function handler(req, res) {
     // Solo se acepta una columna que exista en las cuotas mostradas (en 2 opciones no hay "X").
     const col = analisis.pick_col == null ? "" : String(analisis.pick_col).trim().toUpperCase();
     const mejor = cols.includes(col) ? bestFor(cuotas, col) : null;
+
+    /* 6. Pick alternativo: si el pick del mercado elegido quedó por debajo de 60 %, se revisan los demás mercados del partido */
+    let alternativa = null;
+    if (mk && conf < ALT_MIN_CONF && altEnabled())
+      alternativa = await buildAlternative({
+        provider, cfg: aiCfg, mk, data, t1, t2, s1, s2, conf, t0,
+        base: altBase(payload),
+        principal: {
+          mercado: mk.label,
+          linea: mstats && mstats.payload.linea !== undefined ? mstats.payload.linea : null,
+          pick: analisis.pick,
+          confianza: conf,
+          razon: clean(analisis.razon, 500),
+          alertas: aiAlertas.slice(0, 3).map(a => clean(a, 200))
+        }
+      });
 
     return res.status(200).json({
       deporte: cfg.key,
@@ -4532,6 +4869,7 @@ export default async function handler(req, res) {
           }
         : null,
       analisis,
+      alternativa,
       meta: {
         datos: freeFootball
           ? "football-data.org + The Odds API"
