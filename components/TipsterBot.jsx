@@ -34,6 +34,7 @@ const MARKETS = {
   ],
   Baloncesto: [
     { label: "Ganador del partido" },
+    { label: "Hándicap (spread)", line: "-5.5", neg: true, hint: "La línea es la del equipo local: -5.5 si el local da 5.5 puntos, +5.5 si los recibe. Incluye la prórroga." },
     { label: "Total de puntos (Over/Under)", line: "225.5" },
     { label: "Ganador 1ra mitad", hint: "Usa los puntos de los dos primeros cuartos de los últimos partidos, si la API los trae." },
     { label: "Total de puntos 1ra mitad", line: "112.5" },
@@ -135,13 +136,15 @@ function AltCard({ alt }) {
   const prob = p ? num(p.prob_implicita) : null;
   const conf = p ? num(p.confianza) || 0 : 0;
   const linea = p ? num(p.linea) : null;
+  // En el hándicap la línea es siempre la del LOCAL, aunque el pick sea el visitante («Boston Celtics +5.5» con «línea del local -5.5»).
+  const lineaTxt = linea === null ? "" : p.mercado_id === "handicap" ? " · línea del local " + (linea > 0 ? "+" + linea : linea) : " · línea " + linea;
   return (
     <div className="sec-outer">
       <div className="sec">🔄 Alternativa de otro mercado</div>
       {p ? (
         <div className={"rec-box alt-box " + lvlOf(p)}>
           <div className="alt-lead">{alt.motivo}</div>
-          <div className="alt-mkt">{p.mercado}{linea !== null ? " · línea " + linea : ""}</div>
+          <div className="alt-mkt">{p.mercado}{lineaTxt}</div>
           <div className="rec-pick-row">
             <div className="rec-pick">{p.seleccion}</div>
             <div className="rec-stake">
