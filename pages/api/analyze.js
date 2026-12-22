@@ -14,7 +14,9 @@
 // Las API keys viven solo aquí (variables de entorno de Vercel).
 // ─────────────────────────────────────────────────────────────────────
 
-export const config = { maxDuration: 60 };
+// bodyParser: con capturas de pantalla la consulta pesa hasta ~4 MB (Next.js solo acepta 1 MB si no se indica).
+// Vercel rechaza por su cuenta lo que pase de 4,5 MB; la app deja las capturas por debajo de este tope.
+export const config = { maxDuration: 60, api: { bodyParser: { sizeLimit: "4mb" } } };
 
 const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
 // Se puede cambiar sin tocar código: variable ANTHROPIC_MODEL en Vercel.
