@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { ligasDe, equiposDe, ligaUnica, etiquetaLiga } from "./equipos";
+import { MAX_CAPTURAS, leerPermiso, guardarPermiso, olvidarPermiso, imagenesDe, prepararCaptura, CapturaError } from "./capturas";
 
 /* Deportes: los que tienen datos reales (ok) y los que llegarán después. */
 const SPORTS = [
@@ -88,6 +89,7 @@ const COL_NAMES = {
 };
 const LINE_ORIGIN = { usuario: " (la tuya)", cuotas: " (de las casas)", referencia: " (solo de referencia)" };
 
+const PASO_CAPTURAS = "Leyendo tus capturas...";
 const STEPS = [
   "Buscando equipos...",
   "Consultando los últimos 5 partidos...",
@@ -233,6 +235,70 @@ function TeamCard({ t, label, deporte, sinEmpates }) {
   );
 }
 
+/* ─── Lo que la IA leyó en las capturas (alineaciones y lesionados) ─────────────────────── */
+// «duda», «Doubtful», «Questionable», «Day-to-day»… se pintan en ámbar; las bajas confirmadas, en rojo
+const esDuda = e => /dud|doubt|question|day[- ]to[- ]day|gtd|incier|probable/i.test(e || "");
+
+function CapTeam({ t, rol }) {
+  const tit = Array.isArray(t && t.titulares) ? t.titulares : [];
+  const aus = Array.isArray(t && t.ausentes) ? t.ausentes : [];
+  const meta = [t && t.formacion ? "Formación " + t.formacion : "", t && t.estado_alineacion ? "alineación " + t.estado_alineacion : ""].filter(Boolean).join(" · ");
+  return (
+    <div className="cap-team">
+      <div className="cap-rol">{rol}</div>
+      <div className="cap-team-name">{(t && t.equipo) || rol}</div>
+      {meta && <div className="cap-meta">{meta}</div>}
+      {tit.length > 0 ? (
+        <>
+          <div className="cap-sub">Titulares ({tit.length})</div>
+          <div className="cap-names">{tit.join(", ")}</div>
+        </>
+      ) : <div className="cap-none">No leí titulares de este equipo.</div>}
+      {aus.length > 0 ? (
+        <>
+          <div className="cap-sub">Bajas y dudas ({aus.length})</div>
+          <ul className="cap-abs">
+            {aus.map((a, i) => (
+              <li key={i}>
+                <b>{a.jugador}</b>
+                {a.estado && <span className={"cap-tag" + (esDuda(a.estado) ? " cap-tag-duda" : "")}>{a.estado}</span>}
+                {a.motivo && <span className="cap-why">{a.motivo}</span>}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : <div className="cap-none">No leí bajas ni dudas de este equipo.</div>}
+    </div>
+  );
+}
+
+function CapturasCard({ c }) {
+  if (!c || typeof c !== "object" || !c.estado) return null;
+  const avisos = Array.isArray(c.avisos) ? c.avisos : [];
+  const n = Number.isFinite(c.n) ? c.n : 0;
+  const mias = n === 1 ? "tu captura" : "tus " + (n || "") + " capturas";
+  const lead =
+    c.estado === "leidas" ? "Esto es lo que entendí de " + mias + " y lo que usé en el análisis. Revísalo: leer una imagen también puede fallar."
+    : c.estado === "otro_partido" ? "Parece que " + (n === 1 ? "la captura es" : "las capturas son") + " de otro partido, así que no las usé."
+    : c.estado === "sin_datos" ? "No encontré alineaciones ni lesionados en " + mias + ", así que no las usé."
+    : "No pude leer " + mias + (c.motivo ? ": " + c.motivo : "") + ". El análisis salió sin ellas.";
+  return (
+    <div className="sec-outer">
+      <div className="sec">📸 Lo que leí en tus capturas</div>
+      <div className="card cap-card">
+        <div className={"cap-lead" + (c.estado === "leidas" ? "" : " cap-lead-warn")}>{lead}</div>
+        {c.estado === "leidas" && (
+          <div className="two-col">
+            <CapTeam t={c.local} rol="Local" />
+            <CapTeam t={c.visitante} rol="Visitante" />
+          </div>
+        )}
+        {avisos.map((a, i) => <div key={i} className="rec-alerta">⚡ {a}</div>)}
+      </div>
+    </div>
+  );
+}
+
 /* ─── Tabla últimos 5 ────────────────────────────────────── */
 function Last5({ t }) {
   if (!t || !t.ultimos5) return null;
@@ -339,6 +405,23 @@ export default function TipsterBot() {
   const [error,   setError]   = useState("");
   const [step,    setStep]    = useState(""); // estado de carga
 
+  /* Capturas de pantalla (alineaciones y lesionados): se reducen en el teléfono y se mandan con el análisis. No se guardan. */
+  const [fotos,       setFotos]       = useState([]);    // listas para mandar: { id, mime, data, thumb, bytes, nombre }
+  const [enCurso,     setEnCurso]     = useState(0);     // cuántas se están preparando ahora
+  const [permiso,     setPermiso]     = useState(false); // ¿diste permiso para usar tu galería? (se recuerda en este dispositivo)
+  const [pidiendo,    setPidiendo]    = useState(false); // ¿se está mostrando la ventana del permiso?
+  const [fotoMsg,     setFotoMsg]     = useState(null);  // { tipo: "error" | "info", texto }
+  const [arrastrando, setArrastrando] = useState(false);
+  const fileRef    = useRef(null);  // el selector de fotos (escondido)
+  const fotosRef   = useRef([]);    // la lista más reciente (para calcular el cupo sin valores viejos)
+  const enCursoRef = useRef(0);
+  const pendientes = useRef([]);    // archivos que llegaron al pegar o arrastrar mientras se pedía el permiso
+  const generacion = useRef(0);     // sube al vaciar las capturas: lo que se estaba preparando se descarta
+  const dlgRef     = useRef(null);
+  const dlgOrigen  = useRef(null);  // dónde estaba el foco antes de abrir la ventana
+  const capBtnRef  = useRef(null);  // el botón «Agregar capturas» (a donde vuelve el foco si no había otro lugar)
+  const fondoTocado = useRef(false); // el toque empezó en el fondo oscuro (y no dentro de la ventana)
+
   /* Historial */
   const [view,       setView]       = useState("form"); // "form" = pantalla de inicio · "history" = historial
   const [history,    setHistory]    = useState([]);
@@ -357,6 +440,150 @@ export default function TipsterBot() {
     historyRef.current = list;
     setHistory(list);
   };
+
+  /* ── Capturas de pantalla ── */
+  useEffect(() => { setPermiso(leerPermiso()); }, []);
+
+  const commitFotos = list => {
+    fotosRef.current = list;
+    setFotos(list);
+  };
+  const cupo = () => MAX_CAPTURAS - fotosRef.current.length - enCursoRef.current;
+  const textoLleno = "Ya tienes las " + MAX_CAPTURAS + " capturas permitidas. Quita alguna para agregar otra.";
+
+  /* Quita todas las capturas (y descarta las que todavía se estaban preparando). */
+  const vaciarFotos = () => {
+    generacion.current += 1;
+    enCursoRef.current = 0;
+    setEnCurso(0);
+    commitFotos([]);
+    setFotoMsg(null);
+  };
+  const quitarFoto = id => {
+    commitFotos(fotosRef.current.filter(f => f.id !== id));
+    setFotoMsg(null);
+  };
+
+  /* Prepara (reduce) las imágenes elegidas y las suma a la lista, una por una. Los errores se juntan en un solo mensaje. */
+  const agregarArchivos = async files => {
+    const lista = Array.from(files || []);
+    if (!lista.length) return;
+    const libre = cupo();
+    if (libre <= 0) { setFotoMsg({ tipo: "error", texto: textoLleno }); return; }
+    const usar = lista.slice(0, libre);
+    const errores = [];
+    if (lista.length > libre) {
+      const sobran = lista.length - libre;
+      errores.push("Solo caben " + MAX_CAPTURAS + " capturas: no agregué " + sobran + (sobran === 1 ? " imagen." : " imágenes."));
+    }
+    const gen = generacion.current;
+    setFotoMsg(null);
+    enCursoRef.current += usar.length;
+    setEnCurso(enCursoRef.current);
+    for (const f of usar) {
+      try {
+        const foto = await prepararCaptura(f);
+        if (gen === generacion.current) commitFotos([...fotosRef.current, foto]);
+      } catch (e) {
+        errores.push(e instanceof CapturaError ? e.message : "No pude preparar «" + ((f && f.name) || "la imagen") + "». Prueba con otra imagen.");
+      }
+      if (gen === generacion.current) {
+        enCursoRef.current = Math.max(0, enCursoRef.current - 1);
+        setEnCurso(enCursoRef.current);
+      }
+    }
+    if (gen === generacion.current && errores.length) setFotoMsg({ tipo: "error", texto: errores.join(" ") });
+  };
+
+  /* Botón «Agregar capturas»: sin permiso se muestra primero la ventana del permiso; con permiso se abre el selector de fotos. */
+  const pedirGaleria = () => {
+    if (cupo() <= 0) { setFotoMsg({ tipo: "error", texto: textoLleno }); return; }
+    if (permiso) { if (fileRef.current) fileRef.current.click(); return; }
+    pendientes.current = [];
+    setPidiendo(true);
+  };
+  const aceptarPermiso = () => {
+    guardarPermiso();
+    setPermiso(true);
+    setPidiendo(false);
+    const pend = pendientes.current;
+    pendientes.current = [];
+    if (pend.length) agregarArchivos(pend);                // llegaron al pegar o arrastrar
+    else if (fileRef.current) fileRef.current.click();     // se abre el selector dentro del mismo toque: el navegador lo permite
+  };
+  const rechazarPermiso = () => {
+    pendientes.current = [];
+    setPidiendo(false);
+  };
+  const quitarPermiso = () => {
+    olvidarPermiso();
+    setPermiso(false);
+    vaciarFotos();
+    setFotoMsg({ tipo: "info", texto: "Listo: quité el permiso y las capturas. Te lo volveré a pedir la próxima vez." });
+  };
+
+  /* Pegar (Ctrl+V) o arrastrar imágenes pasan por el mismo permiso que el botón. */
+  const conPermiso = files => {
+    if (!files.length) return;
+    if (permiso) { agregarArchivos(files); return; }
+    pendientes.current = files;
+    setPidiendo(true);
+  };
+  const onElegir = e => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = ""; // así se puede volver a elegir la misma foto
+    agregarArchivos(files);
+  };
+  const onPegar = e => {
+    const files = imagenesDe(e.clipboardData);
+    if (!files.length) return; // texto normal: se pega como siempre
+    e.preventDefault();
+    conPermiso(files);
+  };
+  const traeArchivos = e => Array.from((e.dataTransfer && e.dataTransfer.types) || []).includes("Files");
+  const onArrastrar = e => {
+    if (!traeArchivos(e)) return;
+    e.preventDefault();
+    setArrastrando(true);
+  };
+  const onSalirArrastre = e => {
+    if (!e.currentTarget.contains(e.relatedTarget)) setArrastrando(false);
+  };
+  const onSoltar = e => {
+    setArrastrando(false);
+    if (!traeArchivos(e)) return;
+    e.preventDefault();
+    conPermiso(imagenesDe(e.dataTransfer));
+  };
+
+  /* Ventana del permiso: el foco entra en ella, Escape = «Ahora no», Tab no se sale y el fondo no se desplaza. */
+  useEffect(() => {
+    if (!pidiendo) return undefined;
+    const activo = document.activeElement;
+    dlgOrigen.current = activo && activo !== document.body ? activo : capBtnRef.current;
+    const antes = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const botones = () => (dlgRef.current ? Array.from(dlgRef.current.querySelectorAll("button")) : []);
+    const primero = botones()[0];
+    if (primero) primero.focus();
+    const onKey = e => {
+      if (e.key === "Escape") { e.preventDefault(); rechazarPermiso(); return; }
+      if (e.key !== "Tab") return;
+      const lista = botones();
+      if (!lista.length) return;
+      const a = lista[0], z = lista[lista.length - 1];
+      const dentro = dlgRef.current && dlgRef.current.contains(document.activeElement);
+      if (!dentro || (e.shiftKey && document.activeElement === a)) { e.preventDefault(); (e.shiftKey ? z : a).focus(); }
+      else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus(); }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = antes;
+      const o = dlgOrigen.current;
+      if (o && typeof o.focus === "function" && document.contains(o)) o.focus({ preventScroll: true });
+    };
+  }, [pidiendo]);
 
   const sportInfo = SPORTS.find(s => s.id === sport) || SPORTS[0];
   const mk = marketOf(sport, market);
@@ -410,6 +637,7 @@ export default function TipsterBot() {
     setPlayer("");
     setLine("");
     setCtx("");
+    vaciarFotos();
     if (typeof window !== "undefined") window.scrollTo(0, 0);
   };
 
@@ -462,14 +690,17 @@ export default function TipsterBot() {
       setError("La línea debe ser un número, por ejemplo " + mk.line + ".");
       return;
     }
+    if (enCursoRef.current > 0) { setError("Espera un momento: todavía se están preparando las capturas."); return; }
+    const imagenes = fotosRef.current.map(f => ({ mime: f.mime, data: f.data }));
     setError(""); setLoading(true); setResult(null);
 
-    // Simular pasos de carga
+    // Simular pasos de carga (con capturas, el primero avisa que se están leyendo)
+    const pasos = imagenes.length ? [PASO_CAPTURAS, ...STEPS] : STEPS;
     let stepIdx = 0;
-    setStep(STEPS[0]);
+    setStep(pasos[0]);
     const stepTimer = setInterval(() => {
-      stepIdx = Math.min(stepIdx + 1, STEPS.length - 1);
-      setStep(STEPS[stepIdx]);
+      stepIdx = Math.min(stepIdx + 1, pasos.length - 1);
+      setStep(pasos[stepIdx]);
     }, 1800);
 
     try {
@@ -479,11 +710,18 @@ export default function TipsterBot() {
         body: JSON.stringify({
           sport, league, team1, team2, market, ctx,
           player: mk.player ? player.trim() : "",
-          line:   mk.line   ? line.trim()   : ""
+          line:   mk.line   ? line.trim()   : "",
+          ...(imagenes.length ? { images: imagenes } : null)
         })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Error del servidor");
+      // Si el servidor (o Vercel) rechaza la consulta con un texto que no es JSON —por ejemplo «demasiado grande»—, no se rompe la pantalla.
+      let data = null;
+      try { data = await res.json(); } catch (e0) { data = null; }
+      if (!res.ok) {
+        if (res.status === 413) throw new Error("Las capturas pesan demasiado para enviarlas. Quita alguna e inténtalo de nuevo.");
+        throw new Error((data && data.error) || "Error del servidor");
+      }
+      if (!data) throw new Error("La respuesta del servidor llegó incompleta. Intenta de nuevo.");
       setResult(data);
       setSavedAt(null);
       // Se guarda en el historial. Si algo falla al guardar, el análisis se muestra igual.
@@ -618,8 +856,9 @@ export default function TipsterBot() {
             </div>
           )}
 
-          {/* Contexto */}
-          <div className="field-group">
+          {/* Contexto: texto y, si quieres, capturas con las alineaciones y los lesionados */}
+          <div className={"field-group" + (arrastrando ? " cap-arrastrando" : "")}
+            onPaste={onPegar} onDragOver={onArrastrar} onDragLeave={onSalirArrastre} onDrop={onSoltar}>
             <label className="lbl" htmlFor="f-ctx">Contexto adicional</label>
             <textarea id="f-ctx" className="inp inp-ta" value={ctx} onChange={e => setCtx(e.target.value)}
               rows={3}
@@ -628,6 +867,42 @@ export default function TipsterBot() {
                 : sport === "Americano"
                   ? "Mariscal de campo titular, lesiones, clima, noticias..."
                   : "Lesiones, suspensiones, condiciones, noticias..."} />
+
+            <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={onElegir} />
+            <div className="cap-bar">
+              <button type="button" className="cap-btn" ref={capBtnRef} onClick={pedirGaleria} aria-describedby="cap-ayuda">
+                <span aria-hidden="true">📷</span> Agregar capturas
+              </button>
+              <span id="cap-ayuda" className="cap-hint">
+                Alineaciones y lesionados · {fotos.length + enCurso} de {MAX_CAPTURAS}
+              </span>
+            </div>
+            {(fotos.length > 0 || enCurso > 0) && (
+              <ul className="cap-thumbs" aria-label="Capturas agregadas">
+                {fotos.map((f, i) => (
+                  <li key={f.id} className="cap-th">
+                    {f.thumb ? <img src={f.thumb} alt={"Captura " + (i + 1)} /> : <span className="cap-th-vacia" aria-hidden="true">🖼️</span>}
+                    <button type="button" className="cap-x" aria-label={"Quitar la captura " + (i + 1)} onClick={() => quitarFoto(f.id)}>×</button>
+                  </li>
+                ))}
+                {Array.from({ length: enCurso }, (_, i) => (
+                  <li key={"p" + i} className="cap-th cap-th-busy" role="status" aria-label="Preparando la captura"><span className="cap-spin" /></li>
+                ))}
+              </ul>
+            )}
+            {fotoMsg && (
+              <div className={"cap-msg" + (fotoMsg.tipo === "error" ? " cap-msg-err" : "")} role={fotoMsg.tipo === "error" ? "alert" : "status"}>
+                {fotoMsg.texto}
+              </div>
+            )}
+            {(fotos.length > 0 || permiso) && (
+              <div className="cap-nota">
+                {fotos.length > 0 && "La IA leerá las capturas al analizar y te mostraré lo que entendió. "}
+                {permiso && (
+                  <>Permiso de galería: activado · <button type="button" className="cap-link" onClick={quitarPermiso}>Quitar permiso</button></>
+                )}
+              </div>
+            )}
           </div>
 
           {error && <div className="err-box">{error}</div>}
@@ -894,6 +1169,9 @@ export default function TipsterBot() {
             </div>
           )}
 
+          {/* Lo que la IA leyó en las capturas de alineaciones y lesionados */}
+          {result.capturas_leidas && <CapturasCard c={result.capturas_leidas} />}
+
           {/* Alternativa de otro mercado (solo si el pick quedó por debajo de 60 %) */}
           {result.alternativa && <AltCard alt={result.alternativa} />}
 
@@ -938,6 +1216,31 @@ export default function TipsterBot() {
           <button className="btn-ghost" onClick={newAnalysis}>
             ← Nuevo análisis
           </button>
+        </div>
+      )}
+
+      {/* ── Permiso para usar la galería de fotos ── */}
+      {pidiendo && (
+        <div
+          className="dlg-fondo"
+          onPointerDown={e => { fondoTocado.current = e.target === e.currentTarget; }}
+          onClick={e => { const fuera = fondoTocado.current && e.target === e.currentTarget; fondoTocado.current = false; if (fuera) rechazarPermiso(); }}
+        >
+          <div className="dlg" ref={dlgRef} role="dialog" aria-modal="true" aria-labelledby="dlg-titulo" aria-describedby="dlg-texto">
+            <div className="dlg-icono" aria-hidden="true">🖼️</div>
+            <h2 className="dlg-titulo" id="dlg-titulo">¿Permitir que TipsterBot use tus fotos?</h2>
+            <div className="dlg-texto" id="dlg-texto">
+              Para leer alineaciones y lesionados vas a elegir capturas de tu galería. Solo uso las que tú selecciones: el resto de tu galería no se toca.
+            </div>
+            <ul className="dlg-lista">
+              <li>Las fotos se reducen en tu dispositivo antes de enviarse.</li>
+              <li>Se envían a la IA que analiza el partido (Gemini de Google o Claude de Anthropic, según cómo esté configurada la app) solo para ese análisis. La app no las guarda.</li>
+              <li>Con la versión gratuita de Gemini, Google puede usar lo que se envía para mejorar sus productos: elige solo capturas de alineaciones y lesionados, sin chats ni datos personales.</li>
+              <li>Puedes quitar este permiso cuando quieras.</li>
+            </ul>
+            <button type="button" className="btn-primary dlg-ok" onClick={aceptarPermiso}>Permitir y elegir capturas</button>
+            <button type="button" className="btn-ghost" onClick={rechazarPermiso}>Ahora no</button>
+          </div>
         </div>
       )}
     </div>
