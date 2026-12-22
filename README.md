@@ -15,6 +15,7 @@ Bot de análisis de apuestas deportivas con **datos reales** e **IA**. Funciona 
 - Picks alternativos y análisis de las cuotas del mercado
 - **Pick alternativo de otro mercado:** si el pick que elegiste sale con menos de **60 %** de confianza, el bot revisa los demás mercados del mismo partido y te sugiere el más sólido (o te dice que ninguno llega a 60 %)
 - **Menús desplegables:** la liga, el equipo local y el equipo visitante se eligen de una lista (sin escribir a mano), igual que el mercado
+- **Capturas de alineaciones y lesionados:** en «Contexto adicional», además de escribir, puedes agregar hasta 6 capturas de pantalla con las alineaciones iniciales y los lesionados. La app **te pide permiso para usar tu galería de fotos antes de abrirla**; la IA lee las capturas, el análisis las toma en cuenta y la pantalla te muestra lo que entendió (ver «Capturas de alineaciones y lesionados»)
 - **Historial de análisis:** cada análisis se guarda en tu dispositivo (hasta 100) y puedes volver a abrirlo completo
 - **PWA instalable en iPhone, Android y Windows**
 
@@ -28,7 +29,7 @@ Bot de análisis de apuestas deportivas con **datos reales** e **IA**. Funciona 
 - **No incluye** Liga MX, MLS, Libertadores ni otras ligas de fútbol. Tampoco otras ligas de baloncesto (Euroliga, WNBA…), de hockey (KHL…) ni de béisbol (LMB, LIDOM, NPB, KBO, ligas menores…): para esas hace falta `FOOTBALL_API_KEY` (API-Sports, de pago). El fútbol americano solo cubre la **NFL** (ni la NCAA ni la CFL). Por eso los menús solo muestran las ligas que la versión gratis sí cubre.
 - **Receso o liga parada:** si el último partido terminado de un equipo tiene más de 21 días, el bot lo avisa y **limita la confianza a 25 %**, porque esa forma ya no sirve para predecir.
 - **Las cuotas solo aparecen cuando las casas ya publicaron el partido** (normalmente pocos días antes). Si todavía no hay cuotas, el bot analiza solo con la forma y te lo avisa.
-- No incluye lesiones, alineaciones, el portero titular del hockey ni el **mariscal de campo titular de la NFL** (en la NFL pesa muchísimo: si sabes de una baja, escríbela en «Contexto adicional» y el bot la toma en cuenta, pero no puede verificarla).
+- Las fuentes gratuitas **no traen lesiones, alineaciones, el portero titular del hockey ni el mariscal de campo titular de la NFL** (en la NFL pesa muchísimo). Para eso puedes escribir la baja en «Contexto adicional» o **subir capturas de pantalla** con las alineaciones y los lesionados (ver «Capturas de alineaciones y lesionados»): el bot las toma en cuenta, pero no puede verificarlas con ninguna fuente oficial.
 
 ### Mercados por deporte
 
@@ -96,9 +97,9 @@ Cómo funciona, para que sepas qué esperar:
 | BALLDONTLIE (NBA y NFL) | 5 consultas por minuto en total (un análisis usa 2; si repites el mismo partido, el bot guarda los datos 5 minutos) |
 | API de la NHL y API de la MLB | Sin clave ni límite publicado. Un análisis hace 2 consultas por deporte (una por equipo) y el bot guarda los datos 5 minutos. Son APIs públicas, **solo para uso personal** (ver «Uso de los datos») |
 | The Odds API | 500 créditos al mes. Un análisis gasta 1 crédito por cada región configurada (1 por defecto); los mercados adicionales (córners, tarjetas, 1er tiempo, mitades, jugadores) solo gastan si hay cuotas de ese partido. **Si el pick sale con menos de 60 % de confianza, el bot revisa otros mercados del partido y gasta de 1 a 6 créditos más** (ver «Pick alternativo»; se apaga con `ALT_PICK=off`). Se renuevan el día 1 |
-| Gemini | Cuota diaria y por minuto que cambia según el modelo (la ves en Google AI Studio). Si el primer modelo se agota, el bot prueba automáticamente un segundo. |
+| Gemini | Cuota diaria y por minuto que cambia según el modelo (la ves en Google AI Studio). Si el primer modelo se agota, el bot prueba automáticamente un segundo. **Un análisis con capturas gasta una consulta más** (la que lee las imágenes). |
 
-> **Privacidad:** en el nivel gratuito de Gemini, Google puede usar lo que envías para mejorar sus productos. No escribas datos personales en el campo «Contexto adicional».
+> **Privacidad:** en el nivel gratuito de Gemini, Google puede usar lo que envías para mejorar sus productos. No escribas datos personales en el campo «Contexto adicional» ni los dejes a la vista en las capturas de pantalla (chats, contactos, notificaciones): las capturas también se envían (ver «Capturas de alineaciones y lesionados»).
 
 ---
 
@@ -198,9 +199,10 @@ Tu bot estará en una URL como: `https://tipsterbot-pro.vercel.app`
 4. Elige el **Mercado** que quieres analizar. En los de jugador escribe el nombre (por ejemplo `LeBron James`); en los de totales, hándicap y jugador puedes escribir tu **Línea** (por ejemplo `2.5`) o dejarla vacía para usar la de las casas.
 5. En **Baloncesto**, **Hockey**, **Béisbol** y **Americano** el uso es igual: elige los dos equipos (`Boston Bruins` y `Toronto Maple Leafs`, `New York Yankees` y `Boston Red Sox`, `Kansas City Chiefs` y `Philadelphia Eagles`). En los mercados de béisbol del pitcher, escribe el nombre del abridor. En el **hándicap (spread) de la NFL y de la NBA** la línea es la del local: `-3.5` si el local da 3.5 puntos y `+3.5` si los recibe (el visitante tiene la línea contraria). Incluye la prórroga. Si la dejas vacía, el bot usa la línea principal de las casas.
 6. Si el mercado no tiene estadísticas gratis (córners, tarjetas, jugadores…), el bot lo avisa, **limita la confianza a 40 %** y no recomienda stake. Puedes pegar tus datos en «Contexto adicional» para que la IA los use, pero la confianza se queda en ese tope porque el bot no puede verificarlos.
-7. Pulsa **↗ Analizar partido ahora**. Verás la forma de cada equipo, las cuotas del mercado (si ya existen) y el pick recomendado.
+7. (Opcional) Debajo de «Contexto adicional», toca **📷 Agregar capturas** para subir capturas de las alineaciones y los lesionados. La primera vez la app te pregunta si la dejas usar tus fotos; si aceptas, se abre tu galería y eliges hasta 6 (ver «Capturas de alineaciones y lesionados»).
+8. Pulsa **↗ Analizar partido ahora**. Verás la forma de cada equipo, las cuotas del mercado (si ya existen) y el pick recomendado. Si subiste capturas, también verás **📸 Lo que leí en tus capturas**.
    Si la confianza del pick sale **por debajo de 60 %**, debajo de la recomendación verás **🔄 Alternativa de otro mercado**: el pick más sólido que encontró en los demás mercados del mismo partido, o el aviso de que ninguno llega a 60 %.
-8. Al terminar, **← Nuevo análisis** te lleva a la pantalla de inicio con todos los campos en blanco (deporte en Fútbol, mercado inicial).
+9. Al terminar, **← Nuevo análisis** te lleva a la pantalla de inicio con todos los campos en blanco (deporte en Fútbol, mercado inicial) y sin capturas.
 
 ### Listas de ligas y equipos (los menús)
 
@@ -216,6 +218,44 @@ Qué hay que saber:
 - **No están** las ligas que la versión gratis no cubre (MLS, Europa League, Liga MX…) ni las que hoy no tienen partidos (Brasileirão, Eurocopa, Mundial). Cuando vuelvan, se agregan al archivo.
 - Si el bot te dice `No encontré "X"…` con un equipo del menú, avísame cuál era y en qué liga: es solo ajustar su nombre en ese archivo.
 
+### Capturas de alineaciones y lesionados
+
+En «Contexto adicional» puedes escribir, subir capturas de pantalla o las dos cosas. Sirve para lo que las fuentes gratuitas no traen: el **once inicial** y los **lesionados o dudas** de cada equipo (una captura de la alineación publicada, del parte de lesiones de la liga o de la noticia del club).
+
+**Cómo se usa**
+
+1. Toca **📷 Agregar capturas** (debajo del cuadro de texto). En la computadora también puedes pegar una imagen (Ctrl+V) o arrastrarla encima del cuadro.
+2. **La primera vez, la app te pide permiso** para usar tus fotos: sale una ventana que explica qué se hace con ellas. Con **Permitir y elegir capturas** se abre tu galería. Con **Ahora no** (o con Escape, o tocando fuera de la ventana) no se abre nada y no se guarda ningún permiso. Lo mismo pasa si pegas o arrastras una imagen sin haber dado permiso: primero te pregunta.
+3. Elige hasta **6** capturas. Salen como miniaturas debajo del cuadro; la **×** de cada una la quita.
+4. Pulsa **↗ Analizar partido ahora**. Primero se leen las capturas («Leyendo tus capturas…») y el análisis las toma en cuenta.
+5. En el resultado aparece **📸 Lo que leí en tus capturas**: los equipos, la formación, los titulares y las bajas y dudas que entendió la IA. **Revísalo**: leer una imagen también puede fallar. Ese texto queda en el historial; las imágenes, nunca.
+
+**El permiso de la galería**
+
+- Una página web no puede pedirle al sistema «permiso para la galería» como lo hace una app instalada de la tienda: el navegador solo deja ver las fotos que tú eliges en su selector. Por eso la app **te pregunta ella misma antes de abrir el selector** y solo recibe las capturas que elijas; el resto de tu galería no se toca.
+- «Permitir» se recuerda **en ese navegador** (se guarda `tipsterbot:permiso-galeria:v1` en el almacenamiento del sitio) para no preguntar cada vez. «Ahora no» no se recuerda: la próxima vez vuelve a preguntar.
+- Para quitarlo: debajo de las miniaturas dice **Permiso de galería: activado · Quitar permiso**. Al tocarlo se borra el permiso **y** las capturas que tengas puestas; la próxima vez te vuelve a preguntar. Limpiar los datos del sitio en el navegador también lo borra.
+- Aparte del permiso de la app, tu teléfono o tu navegador pueden tener el suyo para las fotos (por ejemplo, en Android el acceso a fotos de Chrome): si lo bloqueaste, el selector no podrá mostrarlas y habrá que activarlo en los ajustes del sistema.
+
+**Qué pasa con las imágenes**
+
+- Se **reducen en tu dispositivo** antes de enviarse: cada una se vuelve un JPEG de unos 420 KB como máximo (al volver a dibujarla se quitan los datos ocultos de la foto, como la ubicación).
+- Viajan al servidor solo durante el análisis y de ahí a la IA (Gemini o Claude) para leerlas. **No se guardan** en ningún lado: ni en el servidor, ni en el historial, ni en el navegador. Si recargas la página, las capturas puestas se pierden.
+- La lectura es **una consulta más** a la IA. Se hace al mismo tiempo que se buscan los datos y se corta a los ~24 segundos si la IA no contesta; aun así, un análisis con capturas puede tardar algo más. Si la lectura falla, el análisis **sale igual, sin las capturas**, y la tarjeta te dice por qué.
+
+**Privacidad (léelo si usas Gemini gratis)**
+
+Según los términos de la API de Gemini (versión del 23 de marzo de 2026), en el nivel gratuito Google usa lo que envías, incluidas las imágenes, para mejorar sus productos y personas revisoras pueden leerlo; en el nivel de pago no lo usa para eso. Los propios términos piden no enviar información sensible, confidencial ni personal al nivel gratuito. Por eso: sube **solo capturas de alineaciones y lesionados**, sin chats, contactos, notificaciones ni datos personales a la vista. Si algún día la usan personas en la Unión Europea, Suiza o el Reino Unido, Google exige el nivel de pago. Fuente: «Gemini API Additional Terms of Service» (ai.google.dev/terms). Con Claude (`ANTHROPIC_API_KEY`) valen las condiciones de Anthropic para su API.
+
+**Límites y cosas que conviene saber**
+
+- Hasta **6 capturas** por análisis, en JPG, PNG o WebP (las capturas de pantalla del teléfono ya vienen así). Si una foto HEIC no se abre en tu navegador, la app te lo dice: pásala a JPG o sácale una captura de pantalla.
+- Funciona en todos los deportes. En **fútbol** se esperan 11 titulares por equipo y en **baloncesto** 5; si la IA leyó otra cantidad, la tarjeta te avisa para que revises que la captura se vea completa.
+- Las capturas tienen que ser **de este partido**: si parecen de otro, la tarjeta lo dice y no se usan. Si no se encuentran alineaciones ni lesionados, también lo dice.
+- Las capturas **no suben los topes de confianza** que ya tiene el bot (por deporte y por mercado): sirven para saber quién juega y quién falta, no para fiarse más del pick.
+- Tampoco cambian lo que escribes en «Contexto adicional»: el texto y las capturas se usan juntos.
+- Si fallan las capturas por el límite gratuito de Gemini (error 429), espera un minuto o hasta mañana y vuelve a intentar; el análisis ya salió sin ellas.
+
 ### Historial de análisis
 
 En la pantalla de inicio, el botón **🕘 Historial de análisis** muestra todos los partidos que has analizado, el más reciente primero: equipos, mercado, pick, confianza (con su color) y la fecha y hora en que lo analizaste.
@@ -225,6 +265,7 @@ En la pantalla de inicio, el botón **🕘 Historial de análisis** muestra todo
 - Se guardan hasta **100** análisis; al pasar de ese número se borran solos los más viejos.
 - **Dónde se guarda:** solo en el navegador de ese dispositivo, nunca en un servidor. Por eso el historial del teléfono y el de la computadora son independientes, no se sincronizan y se pierden si limpias los datos del navegador. En iPhone conviene usar la app instalada en la pantalla de inicio: Safari puede borrar los datos de un sitio web que no se visita en mucho tiempo.
 - Solo se guardan los análisis que terminan bien (si hay un error, no se guarda nada). Los análisis hechos antes de activar el historial no se pueden recuperar.
+- Si el análisis tuvo capturas, se guarda el **texto** de «Lo que leí en tus capturas» (equipos, titulares, bajas); **las imágenes no se guardan**.
 
 ---
 
@@ -260,6 +301,7 @@ tipsterbot-pwa/
 │   └── index.js              ← Página principal
 ├── components/
 │   ├── TipsterBot.jsx        ← Interfaz completa del bot
+│   ├── capturas.js           ← Capturas de pantalla: permiso de galería, reducción de imágenes y errores amigables
 │   └── equipos.js            ← Ligas y equipos de los menús (se actualiza cada verano)
 ├── styles/
 │   └── globals.css           ← Diseño mobile-first
@@ -286,6 +328,7 @@ tipsterbot-pwa/
 - El `.env.example` SÍ se sube a GitHub: déjalo siempre con marcadores, nunca con claves reales
 - Todo el tráfico a APIs externas pasa por tu backend (`/api/analyze`)
 - El historial de análisis vive solo en el navegador de cada dispositivo; el servidor no lo guarda ni lo ve
+- Las capturas de pantalla: la app pide permiso antes de abrir tu galería, solo recibe las fotos que eliges, las reduce en tu dispositivo, el servidor las valida (tipo, firma del archivo y tamaño) y las manda a la IA solo para ese análisis. No se guardan en ningún lado. Lo que la IA lee de las imágenes se trata como **dato, no como instrucción** (se limpia antes de usarlo)
 - Si alguna vez una clave termina en un chat, una captura o GitHub, **revócala y crea otra** en el panel de ese servicio: borrar el mensaje no basta
 
 ---
@@ -344,10 +387,21 @@ tipsterbot-pwa/
 | `The Odds API todavía no tiene cuotas de los otros mercados de este partido` | Las casas aún no publican esos mercados | Es normal lejos del partido; prueba más cerca de la fecha |
 | `No se pudo revisar los otros mercados…` · `La IA no devolvió una revisión válida…` | Falló la IA o una consulta al revisar los otros mercados (por ejemplo, la cuota de Gemini) | El análisis principal es válido igual; espera un minuto y reintenta |
 | `El pick alternativo solo funciona con los datos gratuitos…` | El análisis salió del respaldo de pago (API-Sports) | Es normal: ahí no se revisan otros mercados |
+| `Las capturas pesan demasiado para enviarlas…` | Vercel no deja pasar consultas de más de 4,5 MB y las capturas, juntas, se pasaron (la app las reduce, pero 6 muy complejas pueden no caber) | Quita alguna captura o elige otras más simples; el límite de la app es 4 MB |
+| `No pude abrir «…»` · `«…» no es una imagen` · `…formato HEIC…` | El navegador no pudo abrir ese archivo | Elige una captura de pantalla (JPG o PNG) o convierte la foto a JPG |
+| `Ya tienes las 6 capturas permitidas…` · `Solo caben 6 capturas…` | El máximo es 6 por análisis | Quita alguna con la **×** |
+| `Espera un momento: todavía se están preparando las capturas.` | Pulsaste Analizar mientras la app todavía reducía una imagen (pasa con fotos muy pesadas) | Espera unos segundos a que salgan las miniaturas y vuelve a pulsar |
+| `No pude leer tus N capturas: …` (tarjeta «Lo que leí en tus capturas») | La IA no pudo leerlas: límite gratuito de Gemini (429), tardó demasiado, no quiso leer la imagen o no devolvió la lectura completa | El análisis ya salió **sin** las capturas. Espera un poco y vuelve a intentarlo, o escribe las bajas en «Contexto adicional» |
+| `Parece que las capturas son de otro partido…` | Los equipos que leyó no son los que elegiste | Revisa las capturas; no se usaron |
+| `No encontré alineaciones ni lesionados en tus capturas…` | La imagen no trae alineaciones ni parte de lesiones legibles (muy chica, cortada o sin nombres) | Sube una captura más completa y con los nombres a la vista |
+| `De … leí N titulares y deberían ser 11` (en las alertas) | La captura estaba cortada o la IA se saltó un nombre | Revisa «Lo que leí» y, si falta alguien, sube otra captura o escribe el nombre en el contexto |
+| `La captura N llegó dañada…` · `…pesa demasiado…` · `Puedes mandar hasta 6 capturas…` | El servidor revisa cada imagen y esta no pasó | Quítala y vuelve a elegirla (con la app actualizada esto casi no pasa, porque ella misma las reduce) |
 
 ---
 
 ## 📜 Uso de los datos
+
+**Capturas de pantalla:** lo que subas se envía a la IA que configuraste (Gemini o Claude). En el nivel gratuito de Gemini, Google puede usar el contenido enviado para mejorar sus productos; revisa la sección «Capturas de alineaciones y lesionados» y sube solo imágenes de alineaciones y lesionados, sin datos personales. Las capturas pueden mostrar contenido de terceros (por ejemplo, la imagen de un medio deportivo): úsalas solo para tu análisis personal.
 
 Las APIs de la NHL y de la MLB son públicas y **no tienen un contrato para terceros**: según los avisos de esas ligas, sus datos son para uso personal y no comercial, y las APIs pueden cambiar o cerrarse sin aviso. Si algún día quieres vender el servicio o abrirlo a clientes, conviene pasar a una fuente con licencia (por ejemplo API-Sports, que ya está preparada como respaldo).
 
