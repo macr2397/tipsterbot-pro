@@ -417,13 +417,13 @@ const MARKETS = {
       pick: "Gana el local (1)", alt: "Más de 5.5 goles totales"
     },
     {
-      id: "handicap", label: "Handicap (puck line)", kind: "handicap", stat: "goles", cols: ["1", "2"],
+      id: "handicap", label: "Handicap (puck line)", kind: "handicap", stat: "goles", cols: ["1", "2"], defLine: -1.5,
       odds: { src: "board", key: "spreads" }, aliases: ["puck line handicap"],
       rules: "Puck line: lo normal es ±1.5 goles (el favorito da 1.5). Lo habitual es que cuente el resultado final incluida la prórroga, de modo que una victoria en penales es por 1 gol (confírmalo en tu casa). La «línea» es la del local: -1.5 significa que el local da 1.5 goles; el visitante tiene la línea contraria.",
       pick: "Local -1.5 (puck line)", alt: "Visitante +1.5 (puck line)"
     },
     {
-      id: "goles", label: "Total de goles (Over/Under)", kind: "total", stat: "goles_hockey", autoStep: 1, cols: OU,
+      id: "goles", label: "Total de goles (Over/Under)", kind: "total", stat: "goles_hockey", autoStep: 1, defLine: 5.5, cols: OU,
       odds: { src: "board", key: "totals" }, aliases: ["total de goles"],
       rules: "Goles de los dos equipos sumados. Lo habitual es que cuente la prórroga pero no los penales (confírmalo en tu casa). La línea más usada es 5.5 o 6.5.",
       pick: "Más de 5.5 goles", alt: "Menos de 6.5 goles"
@@ -3412,11 +3412,197 @@ function nhlRow(g, teamId) {
     res,
     fecha: g.date,
     competicion: g.type === 3 ? "NHL (playoffs)" : "NHL",
-    gf, gc
+    gf, gc,
+    // Goles del tiempo reglamentario: el marcador oficial suma el gol de la prórroga o de los penales al ganador,
+    // y el perdedor lo recibe como goles en contra. Esta es la base del modelo de hockey (ver HOCKEY).
+    regF: gf - (res === "W" && (g.ot || g.so) ? 1 : 0),
+    regC: gc - (res === "L" && (g.ot || g.so) ? 1 : 0)
   };
   if (g.last) row.reg3 = g.ot || g.so ? "D" : res; // a los 60 minutos: prórroga o penales = empate
   if (g.so) row.pen = res; // ganó (W) o perdió (L) en los penales: el marcador oficial suma ese gol al ganador
   return row;
+}
+
+/* ── HOCKEY: base estadística y modelo de probabilidades ───────────────────
+   Con 5 partidos el resultado de un equipo dice muy poco, y en el hockey un partido tiene muchísima varianza.
+   Por eso el ganador, el hándicap (puck line), el total y la doble oportunidad a 60 minutos se analizan así:
+     1. Base: hasta HOCKEY.VENTANA partidos por equipo, con más peso a los recientes (la mitad de peso cada
+        HOCKEY.VIDA_MEDIA partidos). La forma de 5 partidos sigue en pantalla, pero ya no decide.
+     2. Los goles se ajustan hacia el promedio de la liga (HOCKEY.PRIOR_K partidos «virtuales»): con poca muestra,
+        un equipo se parece a la liga.
+     3. Con los goles esperados (Poisson) sale la probabilidad de cada selección. Los empates a 60 minutos y la
+        prórroga o los penales se calibran con HOCKEY.EMPATE_60 y HOCKEY.GOL_PRORROGA.
+     4. La confianza de un pick no puede pasar de la probabilidad del modelo + HOCKEY.TOLERANCIA (ver el handler).
+   Son valores de partida razonados, NO calibrados con partidos reales: conviene revisarlos con un backtest. */
+const HOCKEY = {
+  VENTANA: 20,        // partidos terminados por equipo que usa la base
+  VIDA_MEDIA: 10,     // partidos hasta que el peso de un resultado baja a la mitad
+  PRIOR_K: 20,        // partidos «virtuales» con el promedio de la liga (más alto = más se parece a la liga)
+  GOLES_LIGA: 3.0,    // goles por equipo y partido en tiempo reglamentario (promedio de la liga)
+  VENTAJA_LOCAL: 0.3, // ventaja del local en goles esperados (+0.15 para el local, −0.15 para el visitante)
+  EMPATE_60: 0.23,    // proporción de partidos empatados a 60 minutos (van a prórroga o penales)
+  GOL_PRORROGA: 0.15, // proporción de partidos que se deciden con gol en prórroga (ese gol suma al total)
+  TOLERANCIA: 5       // puntos que la confianza puede pasar de la probabilidad del modelo
+};
+const HOCKEY_MAX_GOALS = 15; // por encima de esto la probabilidad de un equipo es despreciable
+
+// Textos para la IA y para las alertas. Solo se usan cuando hay modelo, es decir, con los datos de la NHL.
+const HOCKEY_MUESTRA =
+  "La base son hasta " + HOCKEY.VENTANA + " partidos por equipo, con más peso a los recientes: aun así es una muestra limitada; ";
+const HOCKEY_MODELO_NOTE =
+  "Hay un bloque 'modelo_del_partido' y, en el mercado, 'probabilidad_modelo_pct': son las probabilidades (en %) de cada selección según un modelo " +
+  "de goles con los partidos recientes de cada equipo, ajustado hacia el promedio de la liga (la ventaja de local, si la hay, está en 'ajustes'). Úsalas como ancla: tu confianza " +
+  "para la selección que eliges no puede pasar de su probabilidad + " + HOCKEY.TOLERANCIA + " (el sistema la recorta si lo haces). " +
+  "Si el modelo da casi 50 % a las dos opciones, la confianza honesta es baja.";
+const HOCKEY_AVISO =
+  "Base de hockey: hasta " + HOCKEY.VENTANA + " partidos por equipo, con más peso a los recientes y ajustados hacia el promedio de la liga. " +
+  "La confianza no pasa de la probabilidad del modelo + " + HOCKEY.TOLERANCIA + " puntos.";
+
+// Poisson: probabilidades de k = 0..n goles, con lambda = goles esperados.
+function poissonPmf(lambda, n) {
+  const p = [Math.exp(-lambda)];
+  for (let k = 1; k <= n; k++) p.push((p[k - 1] * lambda) / k);
+  return p;
+}
+
+// Goles por partido de un equipo (el más reciente primero), con peso decreciente y ajustados hacia el promedio de la liga.
+function hockeyRates(rows) {
+  let peso = 0;
+  let gf = 0;
+  let gc = 0;
+  rows.forEach((r, i) => {
+    const w = Math.pow(0.5, i / HOCKEY.VIDA_MEDIA);
+    peso += w;
+    gf += w * r.regF;
+    gc += w * r.regC;
+  });
+  const k = HOCKEY.PRIOR_K;
+  const mu = HOCKEY.GOLES_LIGA;
+  return {
+    peso,
+    anota: (gf + k * mu) / (peso + k),
+    recibe: (gc + k * mu) / (peso + k),
+    anota_con_peso: peso ? gf / peso : null,
+    recibe_con_peso: peso ? gc / peso : null
+  };
+}
+
+// Modelo para un partido: rows1 = partidos del local y rows2 = del visitante (filas de nhlRow).
+// neutral = true cuando no hay partido programado: no se sabe quién es local, así que no se aplica la ventaja.
+// modelo.todas(mk, linea) da { selección: % } para un mercado de hockey (o null si no lo cubre); modelo.prob(...) da 0 a 1.
+function hockeyModel(rows1, rows2, neutral = false) {
+  if (!rows1.length || !rows2.length) return null;
+  const mu = HOCKEY.GOLES_LIGA;
+  const E = HOCKEY.EMPATE_60;
+  const q = HOCKEY.GOL_PRORROGA;
+  const ventaja = neutral ? 0 : HOCKEY.VENTAJA_LOCAL;
+  const a = hockeyRates(rows1);
+  const b = hockeyRates(rows2);
+  // Goles esperados a 60 minutos: ataque de cada equipo contra la defensa del rival, más la ventaja de local.
+  const lh = (a.anota * b.recibe) / mu + ventaja / 2;
+  const la = (b.anota * a.recibe) / mu - ventaja / 2;
+  const ph = poissonPmf(lh, HOCKEY_MAX_GOALS);
+  const pa = poissonPmf(la, HOCKEY_MAX_GOALS);
+
+  // Diferencia de goles a 60 minutos (local menos visitante). El empate se fija en E y el resto conserva su forma.
+  // Se normaliza: el corte en HOCKEY_MAX_GOALS deja fuera una fracción minúscula de la masa.
+  const raw = new Map();
+  for (let i = 0; i < ph.length; i++)
+    for (let j = 0; j < pa.length; j++) raw.set(i - j, (raw.get(i - j) || 0) + ph[i] * pa[j]);
+  let masa = 0;
+  for (const p of raw.values()) masa += p;
+  for (const [d, p] of raw) raw.set(d, p / masa);
+  const p0 = raw.get(0) || 0;
+  const reg = new Map();
+  for (const [d, p] of raw) if (d !== 0) reg.set(d, (p * (1 - E)) / (1 - p0));
+  reg.set(0, E);
+  // Resultado final: el empate se decide en prórroga o penales (50 % para cada equipo) y la diferencia queda en ±1.
+  const fin = new Map(reg);
+  fin.set(0, 0);
+  fin.set(1, (reg.get(1) || 0) + E / 2);
+  fin.set(-1, (reg.get(-1) || 0) + E / 2);
+  // Goles totales: los de tiempo reglamentario (Poisson) más el gol de prórroga, si lo hubo.
+  const pt = poissonPmf(lh + la, 40);
+  const totalP = k => (1 - q) * (pt[k] || 0) + (k >= 1 ? q * (pt[k - 1] || 0) : 0);
+
+  const sumIf = (map, cond) => {
+    let s = 0;
+    for (const [d, p] of map) if (cond(d)) s += p;
+    return s;
+  };
+  const sumTot = cond => {
+    let s = 0;
+    for (let k = 0; k <= 40; k++) if (cond(k)) s += totalP(k);
+    return s;
+  };
+  const homeWin = sumIf(fin, d => d > 0);
+  // Hándicap: el local con la línea L cubre si su diferencia final + L es mayor que 0; el visitante (línea −L), si es menor.
+  const cover = L => ({ home: sumIf(fin, d => d + L > 0), away: sumIf(fin, d => d + L < 0) });
+
+  // Probabilidad (de 0 a 1) de una selección de un mercado de hockey; null si el modelo no la cubre.
+  const prob = (mk, col, linea) => {
+    const hasLine = Number.isFinite(linea);
+    if (mk.kind === "winner2") return col === "1" ? homeWin : col === "2" ? 1 - homeWin : null;
+    if (mk.kind === "handicap" && hasLine) {
+      const c = cover(linea);
+      return col === "1" ? c.home : col === "2" ? c.away : null;
+    }
+    if (mk.kind === "total" && hasLine) {
+      if (col === "MAS") return sumTot(k => k > linea);
+      if (col === "MENOS") return sumTot(k => k < linea);
+      return null;
+    }
+    if (mk.kind === "dc" && mk.ref3) {
+      if (col === "1X") return sumIf(reg, d => d >= 0);
+      if (col === "X2") return sumIf(reg, d => d <= 0);
+      if (col === "12") return 1 - E;
+    }
+    return null;
+  };
+  // Las probabilidades de todas las selecciones del mercado, en %.
+  const todas = (mk, linea) => {
+    if (!mk || !Array.isArray(mk.cols)) return null;
+    const out = {};
+    for (const c of mk.cols) {
+      const p = prob(mk, c, linea);
+      if (p === null) return null;
+      out[c] = Math.round(p * 1000) / 10;
+    }
+    return out;
+  };
+
+  const r2 = x => (x === null ? null : Math.round(x * 100) / 100);
+  return {
+    prob,
+    todas,
+    resumen: {
+      base: "hasta " + HOCKEY.VENTANA + " partidos por equipo, con más peso a los recientes (la mitad de peso cada " + HOCKEY.VIDA_MEDIA + " partidos)",
+      partidos_usados: { local: rows1.length, visitante: rows2.length },
+      goles_por_partido_con_peso_reciente: {
+        local: { anota: r2(a.anota_con_peso), recibe: r2(a.recibe_con_peso) },
+        visitante: { anota: r2(b.anota_con_peso), recibe: r2(b.recibe_con_peso) }
+      },
+      goles_por_partido_ajustados_a_la_liga: {
+        local: { anota: r2(a.anota), recibe: r2(a.recibe) },
+        visitante: { anota: r2(b.anota), recibe: r2(b.recibe) }
+      },
+      goles_esperados: { local_a_60_min: r2(lh), visitante_a_60_min: r2(la), total_con_prorroga: r2(lh + la + q) },
+      probabilidad_ganador_pct: todas({ kind: "winner2", cols: ["1", "2"] }, null),
+      ajustes: {
+        promedio_de_la_liga_por_equipo: mu,
+        ventaja_de_local_en_goles: ventaja,
+        empates_a_60_min_pct: Math.round(E * 100),
+        goles_en_prorroga_pct: Math.round(q * 100)
+      }
+    }
+  };
+}
+
+// Tope de confianza que pone el modelo a la selección elegida (si no se reconoce, a la mejor): su probabilidad + TOLERANCIA.
+function topeDelModelo(probs, col) {
+  if (!probs) return null;
+  const p = probs[col] !== undefined ? probs[col] : Math.max(...Object.values(probs));
+  return { tope: Math.round(p) + HOCKEY.TOLERANCIA, prob: p };
 }
 
 /* ── MLB: partidos ─────────────────────────────────────────────────────── */
@@ -3509,6 +3695,7 @@ const MLB_NOTE =
 
 const NHL_SPEC = {
   tag: "NHL", sport: "hockey", teams: NHL_TEAMS, alias: NHL_ALIAS, oddsKey: NHL_ODDS_KEY,
+  baseN: HOCKEY.VENTANA, modelo: true, // base de los mercados y modelo de probabilidades (ver HOCKEY)
   ventana: "en el calendario actual",
   baseOdds: "Ganador del partido (incl. prórroga y penales)",
   aviso:
@@ -3656,6 +3843,20 @@ async function loadLeagueFree(spec, cfg, { team1, team2, mkc }) {
       "Los últimos partidos terminados de " + stale.map(x => x.t.name + " (hace " + x.days + " días)").join(" y ") +
       " son muy viejos: la liga puede estar en receso o fuera de temporada y esa forma ya no sirve para predecir. La confianza se limita a " + PLAN_LIMITED_MAX_CONF + "%."
     );
+  /* 3b. Base de los mercados y del modelo (si hay partido próximo, t1 ya es el local). En la NHL son hasta HOCKEY.VENTANA
+         partidos por equipo; en las demás ligas, los últimos 5, igual que la forma de pantalla. */
+  const baseN = spec.baseN || 5;
+  const baseRows = t =>
+    all
+      .filter(g => g.finished && spec.counts(g) && ofTeam(g, t.id))
+      .sort((a, b) => b.ts - a.ts || b.id - a.id)
+      .slice(0, baseN)
+      .map(g => spec.row(g, t.id));
+  const rows1 = baseRows(t1);
+  const rows2 = baseRows(t2);
+  // Sin partido próximo no se sabe quién juega en casa: el modelo se calcula en campo neutral.
+  const modelo = spec.modelo ? hockeyModel(rows1, rows2, !next) : null;
+  if (modelo) avisos.push(HOCKEY_AVISO + (next ? " Se aplica la ventaja de local." : " Sin partido programado no se aplica la ventaja de local."));
   const payloadExtra = spec.extra ? spec.extra({ all, g1, g2, t1, t2, next, ref, avisos, notas, mkc }) : null;
   avisos.push(spec.aviso);
 
@@ -3677,7 +3878,8 @@ async function loadLeagueFree(spec, cfg, { team1, team2, mkc }) {
     estadio: next ? next.venue : null,
     competicion: comp,
     liga: { nombre: comp, logo: null },
-    payloadExtra: payloadExtra || undefined
+    payloadExtra: payloadExtra || undefined,
+    rows1, rows2, modelo // base de los mercados (20 partidos en la NHL) y modelo de hockey, si lo hay
   };
 }
 
@@ -4022,7 +4224,7 @@ function compactTeam(cfg, name, s) {
 // Reglas extra cuando el usuario eligió uno de los mercados de la lista (cfg.marketAware).
 const MARKET_PROMPT =
   "El usuario eligió UN mercado concreto ('mercado_analizado'): analiza solo ese mercado y haz que 'pick' sea una selección de ese mercado. " +
-  "Apóyate en las 'estadisticas' de ese bloque, que ya están calculadas con los últimos 5 partidos: no las recalcules y no inventes otras. " +
+  "Apóyate en las 'estadisticas' de ese bloque, que ya están calculadas con la base de partidos de cada equipo: no las recalcules y no inventes otras. " +
   "Si 'datos' es 'sin_datos', no hay estadísticas gratuitas de ese mercado: dilo en 'alertas', no inventes promedios de equipos ni de jugadores, " +
   "usa solo lo que el usuario escribió en 'contexto_del_usuario' y las cuotas si vienen, y la confianza no puede pasar de " + NO_DATA_MAX_CONF + ". " +
   "Si 'datos' es 'parciales', la muestra está incompleta: dilo en 'alertas' y baja la confianza. " +
@@ -4054,7 +4256,7 @@ function systemPrompt(cfg) {
     "No inventes lesiones, noticias, descansos, alineaciones, estadísticas ni cuotas que no estén en los datos; " +
     "si falta algo, dilo en 'alertas' y baja la confianza. " +
     cfg.nota + " " +
-    "Cinco partidos son una muestra pequeña: la confianza rara vez supera " + cfg.maxConf + ". " +
+    (cfg.muestra || "Cinco partidos son una muestra pequeña: ") + "la confianza rara vez supera " + cfg.maxConf + ". " +
     "Si 'avisos_de_datos' advierte que los partidos son antiguos, repítelo en 'alertas' y baja mucho la confianza. " +
     "Calcula la probabilidad implícita de las cuotas (1/cuota) y solo habla de valor positivo (+EV) si tu estimación " +
     "es claramente mayor que la implícita; si no hay cuotas, no hables de +EV. " +
@@ -4440,7 +4642,7 @@ function altOptions(m, od) {
 
 // El bloque de un mercado para la IA (reglas, línea, opciones con cuotas y probabilidades, estadísticas) y lo que el servidor
 // necesita para validar la respuesta. null si el mercado no se puede revisar.
-function altEvidence(cfg, m, od, rows1, rows2, names) {
+function altEvidence(cfg, m, od, rows1, rows2, names, modelo) {
   const o = altOptions(m, od);
   if (!o) return null;
   const linea = od.linea !== undefined && od.linea !== null && Number.isFinite(od.linea) ? od.linea : null;
@@ -4448,9 +4650,11 @@ function altEvidence(cfg, m, od, rows1, rows2, names) {
   const st = marketStats(m, { rows1, rows2, line: linea, lineSrc: "cuotas", player: "", names });
   if (st.datos === "sin_datos") return null;
   const p = st.payload;
+  const probs = modelo ? modelo.todas(m, linea) : null; // probabilidad del modelo de hockey (solo con datos de la NHL)
   const opciones = o.opciones.map(x => ({
     ...x,
-    texto: altSelectionText(cfg, m, x.col, linea, names)
+    texto: altSelectionText(cfg, m, x.col, linea, names),
+    modeloPct: probs && probs[x.col] !== undefined ? probs[x.col] : null
   }));
   const ev = { mercado_id: m.id, mercado: m.label, tipo: p.tipo, reglas: p.reglas };
   if (linea !== null) ev.linea = linea;
@@ -4459,6 +4663,7 @@ function altEvidence(cfg, m, od, rows1, rows2, names) {
     const r = { pick_col: x.col, seleccion: x.texto, mejor_cuota: x.cuota };
     if (x.casa) r.casa = x.casa;
     r.probabilidad_implicita_pct = x.prob;
+    if (x.modeloPct != null) r.probabilidad_modelo_pct = x.modeloPct;
     if (x.referencia) r.nota = "cuota justa calculada como referencia: no es una cuota de una casa";
     return r;
   });
@@ -4479,13 +4684,14 @@ function altSystemPrompt(cfg) {
     (cfg.nota ? cfg.nota + " " : "") +
     "Reglas: (1) La confianza es tu estimación honesta de que esa selección se cumpla; no la subas para tener algo que ofrecer. " +
     "Si ningún mercado tiene una selección clara, pon confianzas bajas (50 o menos): es una respuesta válida y útil. " +
-    "(2) Cinco partidos son una muestra pequeña: la confianza no pasa de " + altCap(cfg) + ". " +
+    "(2) " + (cfg.muestra || "Cinco partidos son una muestra pequeña: ") + "la confianza no pasa de " + altCap(cfg) + ". " +
     "(3) Compara cada selección con su 'probabilidad_implicita_pct' (la de las casas, sin margen): si tu confianza es mucho mayor, " +
     "di en 'razon' qué datos lo justifican; una selección con menos de " + ALT_MIN_IMPLIED + " % de probabilidad implícita no pasa de " + ALT_LOW_IMPLIED_CAP + ". " +
     "(4) Si 'datos' de un mercado es 'parciales', su confianza no pasa de " + PARTIAL_DATA_MAX_CONF + "; dilo en 'riesgos'. " +
     "(5) Cada mercado se evalúa con SU propio bloque de estadísticas: no mezcles datos de un mercado con los de otro. " +
     "(6) Si una cuota trae la nota de que es de referencia, no la presentes como la cuota de una casa. " +
     "(7) No evalúes el mercado del análisis principal (ya salió con poca confianza). " +
+    (cfg.modelo ? "(8) Si una opción trae 'probabilidad_modelo_pct', tu confianza para ella no puede pasar de ese valor + " + HOCKEY.TOLERANCIA + ": el sistema la recorta. " : "") +
     "Devuelves un objeto en 'evaluaciones' por cada mercado candidato, con 'mercado_id' igual al recibido y 'pick_col' igual a una de las 'pick_col' de sus 'opciones'. " +
     "Respondes ÚNICAMENTE con un objeto JSON válido, sin texto adicional, sin markdown y sin backticks."
   );
@@ -4531,6 +4737,7 @@ function altRank(cfg, evid, ai) {
     if (!Number.isFinite(raw)) continue;
     let conf = Math.min(Math.max(0, Math.min(100, Math.round(raw))), cap);
     if (e.datos === "parciales") conf = Math.min(conf, PARTIAL_DATA_MAX_CONF);
+    if (opt.modeloPct != null) conf = Math.min(conf, Math.round(opt.modeloPct) + HOCKEY.TOLERANCIA); // tope del modelo de hockey
     if (opt.prob < ALT_MIN_IMPLIED) conf = Math.min(conf, ALT_LOW_IMPLIED_CAP);
     const cur = best.get(e.m.id);
     if (cur && cur.confianza >= conf) continue;
@@ -4575,7 +4782,7 @@ const altBase = payload => Object.fromEntries(Object.entries(payload).filter(([k
 // Busca el pick alternativo. NUNCA lanza error: pase lo que pase, el análisis principal se entrega igual.
 //   estado: "sugerida" (hay un pick con 60 % o más) · "sin_alternativa" (se revisó y ninguno llega) ·
 //           "no_buscada" (no se pudo intentar y se dice por qué) · "error" (falló algo al revisar)
-async function buildAlternative({ provider, cfg, mk, data, t1, t2, s1, s2, base, principal, conf, t0 }) {
+async function buildAlternative({ provider, cfg, mk, data, t1, t2, s1, s2, rows1, rows2, modelo, base, principal, conf, t0 }) {
   const left = () => TOTAL_BUDGET_MS - (Date.now() - t0);
   const out = (estado, motivo, extra) => ({ estado, umbral: ALT_MIN_CONF, motivo, revisados: [], no_revisados: [], ...(extra || {}) });
   const names = [t1.name, t2.name];
@@ -4591,7 +4798,7 @@ async function buildAlternative({ provider, cfg, mk, data, t1, t2, s1, s2, base,
     if (left() < ALT_MIN_MS_LEFT)
       return out("no_buscada", "No se buscó otro mercado: el análisis ya usó casi todo el tiempo disponible. Vuelve a intentarlo.");
 
-    const { ok, sinDatos } = altCandidates(cfg, mk, s1.ultimos5, s2.ultimos5, names);
+    const { ok, sinDatos } = altCandidates(cfg, mk, rows1, rows2, names);
     const noRev = sinDatos.map(l => ({ mercado: l, motivo: "sin estadísticas gratuitas" }));
     if (!ok.length)
       return out("no_buscada", "No hay otros mercados con estadísticas gratuitas para comparar en este deporte.", { no_revisados: noRev });
@@ -4610,7 +4817,7 @@ async function buildAlternative({ provider, cfg, mk, data, t1, t2, s1, s2, base,
     const evid = [];
     const firstWhy = [];
     for (const g of got) {
-      const e = g.od && Object.keys(g.od.cuotas || {}).length ? altEvidence(cfg, g.m, g.od, s1.ultimos5, s2.ultimos5, names) : null;
+      const e = g.od && Object.keys(g.od.cuotas || {}).length ? altEvidence(cfg, g.m, g.od, rows1, rows2, names, modelo) : null;
       if (e) {
         evid.push(e);
       } else {
@@ -4768,6 +4975,9 @@ export default async function handler(req, res) {
       data = await loadOther(cfg, args);
     }
     const { t1, t2, s1, s2, avisos, prediccion } = data;
+    // Base de los mercados: en la NHL son hasta 20 partidos por equipo (la forma de 5 sigue en pantalla); en el resto, los últimos 5.
+    const rows1 = data.rows1 || s1.ultimos5;
+    const rows2 = data.rows2 || s2.ultimos5;
     // API-Sports solo trae las cuotas del ganador / 1X2: no se mezclan con otro mercado.
     const legacyMismatch = !!mk && !data.marketAware && !isBaseMarket(mk);
     const cuotas = legacyMismatch ? {} : data.cuotas;
@@ -4786,7 +4996,9 @@ export default async function handler(req, res) {
       : nbaFree
         ? { ...cfg, maxConf: 70, nota: cfg.nota + " " + NBA_NOTE }
         : nhlFree
-          ? { ...cfg, nota: cfg.nota + " " + NHL_NOTE }
+          ? data.modelo
+            ? { ...cfg, nota: cfg.nota + " " + NHL_NOTE + " " + HOCKEY_MODELO_NOTE, muestra: HOCKEY_MUESTRA, modelo: true }
+            : { ...cfg, nota: cfg.nota + " " + NHL_NOTE }
           : mlbFree
             ? { ...cfg, nota: MLB_NOTE }
             : cfg;
@@ -4796,15 +5008,19 @@ export default async function handler(req, res) {
     // la que escribió el usuario, si no la principal de las casas y, si no hay, una línea típica de referencia.
     let mstats = null;
     let lineSrc = null;
+    let effLine = null;
     if (mk) {
       const oddsLine = data.linea !== undefined && data.linea !== null ? data.linea : null;
       lineSrc = userLine !== null ? "usuario" : oddsLine !== null ? "cuotas" : mk.defLine !== undefined ? "referencia" : null;
-      const effLine = userLine !== null ? userLine : oddsLine !== null ? oddsLine : mk.defLine !== undefined ? mk.defLine : null;
+      effLine = userLine !== null ? userLine : oddsLine !== null ? oddsLine : mk.defLine !== undefined ? mk.defLine : null;
       mstats = marketStats(mk, {
-        rows1: s1.ultimos5, rows2: s2.ultimos5, line: effLine, lineSrc, player,
+        rows1, rows2, line: effLine, lineSrc, player,
         jugadorResuelto: data.jugador, jugadorData: data.jugadorData, names: [t1.name, t2.name]
       });
     }
+    // Modelo de hockey: probabilidad (%) de cada selección de este mercado, con la misma línea que se analiza (null si no aplica).
+    const probModelo = mk && data.modelo ? data.modelo.todas(mk, effLine) : null;
+    if (mstats && probModelo) mstats.payload.probabilidad_modelo_pct = probModelo;
 
     /* 4. Análisis de Claude con datos reales */
     const payload = {
@@ -4828,6 +5044,7 @@ export default async function handler(req, res) {
       payload.cuotas_por_casa = hasOdds ? cuotas : null;
     }
     if (mstats) payload.mercado_analizado = mstats.payload;
+    if (data.modelo) payload.modelo_del_partido = data.modelo.resumen;
     if (mk && !isBaseMarket(mk) && hasOdds) {
       const implied = impliedProbs(cuotas, cols, impliedTotal(mk));
       if (implied) {
@@ -4853,6 +5070,11 @@ export default async function handler(req, res) {
     // Sin estadísticas del mercado (córners, tarjetas, jugadores…) nunca puede salir como una apuesta segura.
     if (mstats && mstats.datos === "sin_datos") conf = Math.min(conf, NO_DATA_MAX_CONF);
     else if (mstats && mstats.datos === "parciales") conf = Math.min(conf, PARTIAL_DATA_MAX_CONF);
+    // Hockey (modelo): la confianza no pasa de la probabilidad del modelo para la selección elegida, más HOCKEY.TOLERANCIA.
+    const colPick = analisis.pick_col == null ? "" : String(analisis.pick_col).trim().toUpperCase();
+    const tope = topeDelModelo(probModelo, colPick);
+    const confSinTope = conf;
+    if (tope && conf > tope.tope) conf = tope.tope;
     analisis.confianza = conf;
     analisis.nivel = conf >= 70 ? "strong" : conf >= 55 ? "medium" : "risky";
     analisis.pick = analisis.pick || "Sin pick claro";
@@ -4860,6 +5082,10 @@ export default async function handler(req, res) {
       ...avisos, ...(data.notas || []), ...(mstats ? mstats.alertas : []),
       ...(Array.isArray(analisis.alertas) ? analisis.alertas : []).map(String)
     ];
+    if (tope && confSinTope > conf)
+      analisis.alertas.push(
+        "Confianza ajustada al modelo de hockey: de " + confSinTope + " % a " + conf + " % (el modelo da " + tope.prob + " % a esa selección)."
+      );
     if (mstats && mstats.datos === "sin_datos") analisis.stake = "Sin stake: no hay datos verificados de este mercado";
     analisis.picks_alt = (Array.isArray(analisis.picks_alt) ? analisis.picks_alt : []).filter(p => p && p.mercado);
 
@@ -4871,7 +5097,7 @@ export default async function handler(req, res) {
     let alternativa = null;
     if (mk && conf < ALT_MIN_CONF && altEnabled())
       alternativa = await buildAlternative({
-        provider, cfg: aiCfg, mk, data, t1, t2, s1, s2, conf, t0,
+        provider, cfg: aiCfg, mk, data, t1, t2, s1, s2, rows1, rows2, modelo: data.modelo, conf, t0,
         base: altBase(payload),
         principal: {
           mercado: mk.label,
@@ -4910,7 +5136,8 @@ export default async function handler(req, res) {
             linea: mstats.payload.linea !== undefined ? mstats.payload.linea : null,
             origen_linea: lineSrc,
             datos: mstats.datos,
-            nota: mstats.payload.aviso_de_datos || null
+            nota: mstats.payload.aviso_de_datos || null,
+            probabilidad_modelo_pct: probModelo || null
           }
         : null,
       analisis,
