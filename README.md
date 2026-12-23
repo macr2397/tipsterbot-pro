@@ -111,6 +111,8 @@ Con 5 partidos un equipo puede parecer mejor de lo que es, y en el hockey un sol
 
 En conjunto, pasó de 2.6387 a 2.6296 por partido, y en cada temporada el resultado es igual o mejor que antes. Los parámetros se eligieron mirando estas mismas temporadas, así que la mejora real podría ser algo menor.
 
+**Para repetir la calibración:** `node scripts/calibracion-nhl.mjs` (Node 18 o superior, sin instalar nada). La primera vez baja los 165 calendarios de la NHL y los guarda en la carpeta temporal del sistema; las siguientes veces los usa de ahí. Con el archivo actual debe dar 2.6256, 2.6594, 2.6147 y 2.6054 por temporada, y 2.6296 en total. Para comparar con la versión anterior, guárdala con `git show 0f23c5b:pages/api/analyze.js > /tmp/analisis-antes.js` y corre `node scripts/calibracion-nhl.mjs /tmp/analisis-antes.js`: debe dar 2.6448, 2.6686, 2.6150 y 2.6114, y 2.6387 en total.
+
 **Lo que se probó y no se adoptó:** una distribución de goles con más varianza que la de Poisson (los datos eligieron Poisson en las cuatro temporadas); una corrección del margen de 2 goles (mejoraba 2023-24 y 2024-25, pero empeoraba las dos últimas, y el margen no es estable de una temporada a otra); y una ventaja de local medida de unos 0.2 goles (predijo peor que 0.3).
 
 **Lo que el modelo sí y no hace:** en las cuatro pruebas supera a la tasa histórica en ganador, hándicap -1.5 y doble oportunidad, pero no en el total de goles. Esto mide la calidad de las probabilidades, no si una cuota tiene valor: las fuentes gratuitas no traen cuotas históricas, así que la rentabilidad no se midió. El modelo tampoco sabe de lesiones ni del portero titular, porque las fuentes gratuitas no los traen.
