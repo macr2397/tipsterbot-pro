@@ -100,6 +100,7 @@ Con 5 partidos un equipo puede parecer mejor de lo que es, y en el hockey un sol
 - **Probabilidades:** con los goles esperados se calcula la probabilidad de cada selección del ganador, del hándicap (puck line), del total de goles y de la doble oportunidad a 60 minutos. Se supone que alrededor de 22 % de los partidos empata a los 60 minutos y se decide en prórroga o penales (50 % para cada equipo), y que un gol de prórroga suma al total de goles.
 - **Totales encogidos hacia la liga:** en la validación, el total de goles no supera a su tasa histórica. Por eso su probabilidad se mezcla: 60 % la del modelo y 40 % la que daría el promedio de la liga.
 - **Tope de confianza:** la confianza no pasa de la probabilidad del modelo + 5 puntos (ver «Cómo funciona», arriba).
+- **Stake (unidades):** 1 unidad por defecto. Son 2 solo si el modelo da 60 % o más a esa selección y la confianza final también llega a 60 %. Si el modelo no da una probabilidad para la selección, no hay stake. El pick alternativo usa la misma regla. Es una guía para manejar la banca, no una garantía, y no mira la cuota: 60 % del modelo a una cuota baja no es valor.
 
 **Cómo se calibró.** Se usaron los calendarios de todos los equipos de la NHL en las temporadas 2022-23 a 2026-27 (la última, en curso): 6 192 partidos terminados, de temporada regular y playoffs. Cada temporada se evaluó solo con partidos anteriores, como si fuera en vivo (validación caminando hacia adelante). Medido por pérdida logarítmica (menor es mejor), sumando ganador, hándicap -1.5, total 5.5 y doble oportunidad:
 

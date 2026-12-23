@@ -3445,7 +3445,8 @@ const HOCKEY = {
   EMPATE_60: 0.22,    // proporción de partidos empatados a 60 minutos (van a prórroga o penales; medido: 22 %)
   GOL_PRORROGA: 0.15, // proporción de partidos que se deciden con gol en prórroga (ese gol suma al total)
   TOTAL_BETA: 0.6,    // peso del modelo en los totales (1 = sin encoger hacia la liga); elegido en la validación
-  TOLERANCIA: 5       // puntos que la confianza puede pasar de la probabilidad del modelo
+  TOLERANCIA: 5,      // puntos que la confianza puede pasar de la probabilidad del modelo
+  STAKE_MIN: 60       // desde este % (modelo y confianza) el stake pasa de 1 a 2 unidades
 };
 const HOCKEY_MAX_GOALS = 15; // por encima de esto la probabilidad de un equipo es despreciable
 
@@ -3456,7 +3457,8 @@ const HOCKEY_MODELO_NOTE =
   "Hay un bloque 'modelo_del_partido' y, en el mercado, 'probabilidad_modelo_pct': son las probabilidades (en %) de cada selección según un modelo " +
   "de goles con los partidos recientes de cada equipo, ajustado hacia el promedio de la liga (la ventaja de local, si la hay, está en 'ajustes'). Úsalas como ancla: tu confianza " +
   "para la selección que eliges no puede pasar de su probabilidad + " + HOCKEY.TOLERANCIA + " (el sistema la recorta si lo haces). " +
-  "Si el modelo da casi 50 % a las dos opciones, la confianza honesta es baja.";
+  "Si el modelo da casi 50 % a las dos opciones, la confianza honesta es baja. " +
+  "El stake (unidades) lo fija el sistema con una regla fija: no lo menciones en la razón.";
 const HOCKEY_AVISO =
   "Base de hockey: hasta " + HOCKEY.VENTANA + " partidos por equipo, con más peso a los recientes y ajustados hacia el promedio de la liga. " +
   "La confianza no pasa de la probabilidad del modelo + " + HOCKEY.TOLERANCIA + " puntos.";
@@ -3609,6 +3611,17 @@ function topeDelModelo(probs, col) {
   if (!probs) return null;
   const p = probs[col] !== undefined ? probs[col] : Math.max(...Object.values(probs));
   return { tope: Math.round(p) + HOCKEY.TOLERANCIA, prob: p };
+}
+
+// Stake de hockey: regla fija del servidor, no la decide la IA. 1 unidad; 2 solo si el modelo da STAKE_MIN % o más
+// a la selección Y la confianza final también llega a STAKE_MIN %. probPick es la probabilidad del modelo ya ajustada
+// (la misma que usa el tope). Sin probabilidad para la selección, no hay stake.
+function stakeHockey(probPick, conf) {
+  if (probPick === null || probPick === undefined || !Number.isFinite(probPick))
+    return "Sin stake: el modelo no tiene probabilidad para esta selección";
+  const p = Math.round(probPick);
+  const unidades = p >= HOCKEY.STAKE_MIN && conf >= HOCKEY.STAKE_MIN ? "2 unidades" : "1 unidad";
+  return unidades + " · modelo " + p + " %, confianza " + conf + " %";
 }
 
 /* ── MLB: partidos ─────────────────────────────────────────────────────── */
@@ -4857,7 +4870,7 @@ async function buildAlternative({ provider, cfg, mk, data, t1, t2, s1, s2, rows1
         "sugerida",
         "El pick elegido quedó en " + conf + " % (menos de " + ALT_MIN_CONF + " %). Revisé " + n + (n === 1 ? " mercado más" : " mercados más") +
           " del mismo partido y este es el más sólido.",
-        { ...common, pick: altRow(top, true) }
+        { ...common, pick: { ...altRow(top, true), ...(cfg.key === "hockey" ? { stake: stakeHockey(top.opt.modeloPct, top.confianza) } : {}) } }
       );
     return out(
       "sin_alternativa",
@@ -5093,6 +5106,8 @@ export default async function handler(req, res) {
         "Confianza ajustada al modelo de hockey: de " + confSinTope + " % a " + conf + " % (el modelo da " + tope.prob + " % a esa selección)."
       );
     if (mstats && mstats.datos === "sin_datos") analisis.stake = "Sin stake: no hay datos verificados de este mercado";
+    // Hockey: el stake lo fija la regla, no la IA. Usa la probabilidad de la columna elegida, la misma que usa el tope.
+    else if (cfg.key === "hockey") analisis.stake = stakeHockey(probModelo && probModelo[colPick] !== undefined ? probModelo[colPick] : null, conf);
     analisis.picks_alt = (Array.isArray(analisis.picks_alt) ? analisis.picks_alt : []).filter(p => p && p.mercado);
 
     // Solo se acepta una columna que exista en las cuotas mostradas (en 2 opciones no hay "X").

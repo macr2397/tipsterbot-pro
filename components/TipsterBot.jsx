@@ -159,6 +159,7 @@ function AltCard({ alt }) {
           <div className="alt-facts">
             <span>{confIcon(conf)} <b>{conf}%</b> de confianza</span>
             {prob !== null && <span>Las casas le dan ≈ <b>{prob}%</b></span>}
+            {p.stake && <span className="rec-stake">{p.stake}</span>}
           </div>
           {alt.resumen && <div className="rec-resumen">{alt.resumen}</div>}
           {p.razon && <div className="rec-razon">{p.razon}</div>}
