@@ -3432,16 +3432,19 @@ function nhlRow(g, teamId) {
         un equipo se parece a la liga.
      3. Con los goles esperados (Poisson) sale la probabilidad de cada selección. Los empates a 60 minutos y la
         prórroga o los penales se calibran con HOCKEY.EMPATE_60 y HOCKEY.GOL_PRORROGA.
-     4. La confianza de un pick no puede pasar de la probabilidad del modelo + HOCKEY.TOLERANCIA (ver el handler).
-   Son valores de partida razonados, NO calibrados con partidos reales: conviene revisarlos con un backtest. */
+     4. Los totales se encogen hacia lo que daría el promedio de la liga (HOCKEY.TOTAL_BETA): en la validación el
+        modelo no supera a la tasa histórica en totales.
+     5. La confianza de un pick no puede pasar de la probabilidad del modelo + HOCKEY.TOLERANCIA (ver el handler).
+   Los valores están calibrados con temporadas 2022-23 a 2025-26 y validados caminando hacia adelante (ver README). */
 const HOCKEY = {
-  VENTANA: 20,        // partidos terminados por equipo que usa la base
-  VIDA_MEDIA: 10,     // partidos hasta que el peso de un resultado baja a la mitad
+  VENTANA: 30,        // partidos terminados por equipo que usa la base
+  VIDA_MEDIA: 40,     // partidos hasta que el peso de un resultado baja a la mitad (con 30 partidos pesan casi igual)
   PRIOR_K: 20,        // partidos «virtuales» con el promedio de la liga (más alto = más se parece a la liga)
-  GOLES_LIGA: 3.0,    // goles por equipo y partido en tiempo reglamentario (promedio de la liga)
+  GOLES_LIGA: 3.0,    // goles por equipo y partido en tiempo reglamentario (medido: 3.00 en 2022-23 a 2025-26)
   VENTAJA_LOCAL: 0.3, // ventaja del local en goles esperados (+0.15 para el local, −0.15 para el visitante)
-  EMPATE_60: 0.23,    // proporción de partidos empatados a 60 minutos (van a prórroga o penales)
+  EMPATE_60: 0.22,    // proporción de partidos empatados a 60 minutos (van a prórroga o penales; medido: 22 %)
   GOL_PRORROGA: 0.15, // proporción de partidos que se deciden con gol en prórroga (ese gol suma al total)
+  TOTAL_BETA: 0.6,    // peso del modelo en los totales (1 = sin encoger hacia la liga); elegido en la validación
   TOLERANCIA: 5       // puntos que la confianza puede pasar de la probabilidad del modelo
 };
 const HOCKEY_MAX_GOALS = 15; // por encima de esto la probabilidad de un equipo es despreciable
@@ -3487,6 +3490,17 @@ function hockeyRates(rows) {
   };
 }
 
+// Probabilidad de más de (MAS) o menos de (MENOS) una línea de goles totales, con un total esperado lamTotal:
+// Poisson de los goles a 60 minutos más el gol de prórroga, si lo hubo (con probabilidad GOL_PRORROGA).
+function probTotal(lamTotal, col, linea) {
+  const q = HOCKEY.GOL_PRORROGA;
+  const pt = poissonPmf(lamTotal, 40);
+  const tp = k => (1 - q) * (pt[k] || 0) + (k >= 1 ? q * (pt[k - 1] || 0) : 0);
+  let s = 0;
+  for (let k = 0; k <= 40; k++) if (col === "MAS" ? k > linea : k < linea) s += tp(k);
+  return s;
+}
+
 // Modelo para un partido: rows1 = partidos del local y rows2 = del visitante (filas de nhlRow).
 // neutral = true cuando no hay partido programado: no se sabe quién es local, así que no se aplica la ventaja.
 // modelo.todas(mk, linea) da { selección: % } para un mercado de hockey (o null si no lo cubre); modelo.prob(...) da 0 a 1.
@@ -3521,18 +3535,9 @@ function hockeyModel(rows1, rows2, neutral = false) {
   fin.set(0, 0);
   fin.set(1, (reg.get(1) || 0) + E / 2);
   fin.set(-1, (reg.get(-1) || 0) + E / 2);
-  // Goles totales: los de tiempo reglamentario (Poisson) más el gol de prórroga, si lo hubo.
-  const pt = poissonPmf(lh + la, 40);
-  const totalP = k => (1 - q) * (pt[k] || 0) + (k >= 1 ? q * (pt[k - 1] || 0) : 0);
-
   const sumIf = (map, cond) => {
     let s = 0;
     for (const [d, p] of map) if (cond(d)) s += p;
-    return s;
-  };
-  const sumTot = cond => {
-    let s = 0;
-    for (let k = 0; k <= 40; k++) if (cond(k)) s += totalP(k);
     return s;
   };
   const homeWin = sumIf(fin, d => d > 0);
@@ -3548,9 +3553,10 @@ function hockeyModel(rows1, rows2, neutral = false) {
       return col === "1" ? c.home : col === "2" ? c.away : null;
     }
     if (mk.kind === "total" && hasLine) {
-      if (col === "MAS") return sumTot(k => k > linea);
-      if (col === "MENOS") return sumTot(k => k < linea);
-      return null;
+      if (col !== "MAS" && col !== "MENOS") return null;
+      // Se encoge hacia lo que daría el promedio de la liga: en la validación el modelo no supera a esa tasa en totales.
+      const base = probTotal(2 * mu, col, linea);
+      return base + HOCKEY.TOTAL_BETA * (probTotal(lh + la, col, linea) - base);
     }
     if (mk.kind === "dc" && mk.ref3) {
       if (col === "1X") return sumIf(reg, d => d >= 0);
@@ -3879,7 +3885,7 @@ async function loadLeagueFree(spec, cfg, { team1, team2, mkc }) {
     competicion: comp,
     liga: { nombre: comp, logo: null },
     payloadExtra: payloadExtra || undefined,
-    rows1, rows2, modelo // base de los mercados (20 partidos en la NHL) y modelo de hockey, si lo hay
+    rows1, rows2, modelo // base de los mercados (30 partidos en la NHL) y modelo de hockey, si lo hay
   };
 }
 
@@ -4975,7 +4981,7 @@ export default async function handler(req, res) {
       data = await loadOther(cfg, args);
     }
     const { t1, t2, s1, s2, avisos, prediccion } = data;
-    // Base de los mercados: en la NHL son hasta 20 partidos por equipo (la forma de 5 sigue en pantalla); en el resto, los últimos 5.
+    // Base de los mercados: en la NHL son hasta 30 partidos por equipo (la forma de 5 sigue en pantalla); en el resto, los últimos 5.
     const rows1 = data.rows1 || s1.ultimos5;
     const rows2 = data.rows2 || s2.ultimos5;
     // API-Sports solo trae las cuotas del ganador / 1X2: no se mezclan con otro mercado.
