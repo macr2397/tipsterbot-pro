@@ -92,7 +92,7 @@ const LINE_ORIGIN = { usuario: " (la tuya)", cuotas: " (de las casas)", referenc
 const PASO_CAPTURAS = "Leyendo tus capturas...";
 const STEPS = [
   "Buscando equipos...",
-  "Consultando los últimos 5 partidos...",
+  "Consultando los partidos recientes...",
   "Buscando el próximo partido y las cuotas...",
   "Generando análisis con IA...",
   "Si la confianza sale baja, reviso los otros mercados del partido..."
@@ -1096,7 +1096,8 @@ export default function TipsterBot() {
 
           {/* Estadísticas equipos */}
           <div className="sec-outer">
-            <div className="sec">📈 Rendimiento — Últimos 5</div>
+            {/* En la NHL el modelo usa hasta 30 partidos por equipo (HOCKEY.VENTANA en pages/api/analyze.js); las tarjetas muestran los últimos 5 */}
+            <div className="sec">{result.deporte === "hockey" ? "📈 Rendimiento — Forma reciente · modelo: hasta 30 partidos por equipo" : "📈 Rendimiento — Últimos 5"}</div>
             <div className="two-col">
               <TeamCard t={result.local}     label="Local"     deporte={result.deporte} sinEmpates={result.sinEmpates} />
               <TeamCard t={result.visitante} label="Visitante" deporte={result.deporte} sinEmpates={result.sinEmpates} />
