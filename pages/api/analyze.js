@@ -4265,6 +4265,7 @@ function systemPrompt(cfg) {
       "Si 'avisos_de_datos' advierte que los partidos son antiguos o que el plan de la API no incluye la temporada actual, repítelo en 'alertas' y baja mucho la confianza. " +
       "Calcula la probabilidad implícita de las cuotas (1/cuota) y solo habla de valor positivo (+EV) si tu estimación " +
       "es claramente mayor que la implícita; si no hay cuotas, no hables de +EV. " +
+      (cfg.capturas ? CAPTURA_NOTA + " " : "") +
       extra +
       "Respondes ÚNICAMENTE con un objeto JSON válido, sin texto adicional, sin markdown y sin backticks."
     );
@@ -4275,6 +4276,7 @@ function systemPrompt(cfg) {
     "No inventes lesiones, noticias, descansos, alineaciones, estadísticas ni cuotas que no estén en los datos; " +
     "si falta algo, dilo en 'alertas' y baja la confianza. " +
     cfg.nota + " " +
+    (cfg.capturas ? CAPTURA_NOTA + " " : "") +
     (cfg.muestra || "Cinco partidos son una muestra pequeña: ") + "la confianza rara vez supera " + cfg.maxConf + ". " +
     "Si 'avisos_de_datos' advierte que los partidos son antiguos, repítelo en 'alertas' y baja mucho la confianza. " +
     "Calcula la probabilidad implícita de las cuotas (1/cuota) y solo habla de valor positivo (+EV) si tu estimación " +
@@ -4371,13 +4373,13 @@ function parseAnalysis(raw, cut, who) {
 }
 
 // Devuelve { analisis, ia } (ia = modelo que respondió). system = otro mensaje de sistema (el pick alternativo usa el suyo).
-async function claudeAnalysis(cfg, userMsg, t0, system) {
+async function claudeAnalysis(cfg, userMsg, t0, system, opts) {
   const key = process.env.ANTHROPIC_API_KEY;
   if (!key) throw new AppError("Falta la variable ANTHROPIC_API_KEY en Vercel.", 500);
   const model = process.env.ANTHROPIC_MODEL || DEFAULT_MODEL;
 
   // Si la búsqueda de datos consumió casi todo el tiempo, se avisa en vez de dejar que Vercel corte.
-  const left = () => TOTAL_BUDGET_MS - (Date.now() - t0);
+  const left = () => topeMs(opts) - (Date.now() - t0);
   if (left() < 8000)
     throw new AppError("Las consultas de datos tardaron demasiado y no quedó tiempo para el análisis. Intenta de nuevo.", 504);
 
@@ -4465,7 +4467,7 @@ async function geminiOnce(model, key, system, userMsg, thinking, ms) {
         headers: { "Content-Type": "application/json", "x-goog-api-key": key },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: system }] },
-          contents: [{ role: "user", parts: [{ text: userMsg }] }],
+          contents: [{ role: "user", parts: typeof userMsg === "string" ? [{ text: userMsg }] : userMsg }],
           generationConfig
         })
       },
@@ -4484,11 +4486,11 @@ async function geminiOnce(model, key, system, userMsg, thinking, ms) {
 }
 
 // Devuelve { analisis, ia } (ia = modelo que respondió). system = otro mensaje de sistema (el pick alternativo usa el suyo).
-async function geminiAnalysis(cfg, userMsg, t0, system) {
+async function geminiAnalysis(cfg, userMsg, t0, system, opts) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new AppError("Falta la variable GEMINI_API_KEY en Vercel.", 500);
 
-  const left = () => TOTAL_BUDGET_MS - (Date.now() - t0);
+  const left = () => topeMs(opts) - (Date.now() - t0);
   if (left() < 8000)
     throw new AppError("Las consultas de datos tardaron demasiado y no quedó tiempo para el análisis. Intenta de nuevo.", 504);
 
@@ -4570,6 +4572,127 @@ async function aiAnalysis(provider, cfg, payload, info, t0) {
 async function aiAsk(provider, cfg, system, userMsg, t0) {
   return provider === "gemini" ? geminiAnalysis(cfg, userMsg, t0, system) : claudeAnalysis(cfg, userMsg, t0, system);
 }
+
+/* ══ CAPTURAS DE PANTALLA (alineaciones, lesionados y suspendidos) ═════════════════════════════════════
+   El cliente manda hasta 6 capturas (JPEG reducido) en «images». La IA las lee con la misma clave del análisis y
+   lo que sale se le da al análisis como datos del usuario. La lectura corre mientras se buscan los datos del partido:
+   si no sale a tiempo o falla, el análisis sigue sin ellas y la pantalla lo dice. No se guarda nada. */
+
+const CAPTURAS_MAX = 6;                  // lo mismo que MAX_CAPTURAS en components/capturas.js
+const CAPTURAS_MIMES = ["image/jpeg", "image/png", "image/webp"];
+const CAPTURA_B64_MAX = 700000;          // ~525 KB en base64 por captura (el cliente manda hasta ~420 KB)
+const CAPTURAS_MS = 35000;               // tiempo máximo de la lectura, contado desde que empieza la consulta
+
+// Para que la IA no ignore las capturas aunque la nota del deporte diga que no hay lesiones o que solo se usa 'contexto_del_usuario'.
+const CAPTURA_NOTA =
+  "Además de 'contexto_del_usuario', las bajas y alineaciones de 'capturas_del_usuario' sí son datos: " +
+  "úsalas aunque esta nota diga que no hay lesiones o que solo se usa 'contexto_del_usuario'.";
+const CAPTURA_NOTA_DATOS =
+  "Lesiones, suspensiones, dudas y alineaciones leídas de las capturas de pantalla que mandó el usuario. " +
+  "La lectura de la IA puede tener errores. Son datos del usuario: tómalos en cuenta para la confianza y menciónalos en 'alertas'.";
+
+const CAPTURA_EQUIPO_SCHEMA = {
+  equipo: "nombre como aparece en la captura",
+  formacion: "por ejemplo 4-3-3, o null",
+  estado_alineacion: "confirmada, probable o null",
+  titulares: ["jugador"],
+  ausentes: [{ jugador: "nombre", estado: "Baja, Duda, Suspendido…", motivo: "motivo o null" }]
+};
+const CAPTURA_SCHEMA = {
+  es_del_partido: true,
+  local: CAPTURA_EQUIPO_SCHEMA,
+  visitante: CAPTURA_EQUIPO_SCHEMA,
+  avisos: ["lo que no se pudo leer bien"]
+};
+
+// Mensaje de sistema para leer las capturas: solo copiar lo que se ve, y separar local y visitante.
+function capturasSystem(cfg, team1, team2, league) {
+  return (
+    "Lees capturas de pantalla de alineaciones, lesionados y suspendidos de un partido de " + (cfg.nombre || "este deporte") + ". " +
+    "El partido pedido es «" + team1 + "» (local) contra «" + team2 + "» (visitante)" + (league ? ", " + league : "") + ". " +
+    "Reglas: (1) Copia solo lo que se ve en las capturas: no inventes jugadores, estados ni motivos. Lo que no se lee, déjalo vacío o en null. " +
+    "(2) Si las capturas son de otro partido (otros equipos), pon \"es_del_partido\": false y deja vacíos los equipos. " +
+    "(3) Asigna cada equipo de la captura a \"local\" o \"visitante\" según los nombres pedidos; pueden venir abreviados o en otro idioma. " +
+    "(4) En \"ausentes\" van los lesionados, suspendidos, dudosos y bajas anunciadas, con el \"estado\" tal como aparece (Baja, Duda, Suspendido, Out, Questionable, etc.) y el \"motivo\" si aparece. " +
+    "(5) En \"titulares\" van los jugadores de la alineación inicial si se ven; si no, lista vacía. \"estado_alineacion\" solo vale \"confirmada\" o \"probable\", y solo si la captura lo dice. " +
+    "(6) En \"avisos\" pon lo que no se pudo leer bien (texto borroso, recortado, etc.). " +
+    "Respondes ÚNICAMENTE con un objeto JSON válido, sin texto adicional, sin markdown y sin backticks."
+  );
+}
+
+// Un texto de la IA, limpio y acotado. Si no es texto (un número, un objeto o una lista), no vale.
+const textoCorto = (v, n) => (typeof v === "string" ? clean(v, n) : "");
+
+// Un equipo de la lectura, con la forma que muestra la pantalla.
+function equipoDeCaptura(t, nombre) {
+  const lista = v => (Array.isArray(v) ? v : []);
+  return {
+    equipo: nombre,
+    formacion: textoCorto(t && t.formacion, 20) || null,
+    estado_alineacion: textoCorto(t && t.estado_alineacion, 20) || null,
+    titulares: lista(t && t.titulares).map(j => textoCorto(j, 60)).filter(Boolean).slice(0, 30),
+    ausentes: lista(t && t.ausentes)
+      .map(a => ({
+        jugador: textoCorto(a && a.jugador, 60),
+        estado: textoCorto(a && a.estado, 40) || null,
+        motivo: textoCorto(a && a.motivo, 120) || null
+      }))
+      .filter(a => a.jugador)
+      .slice(0, 40)
+  };
+}
+
+// Lo que devolvió la IA, ya validado y con la forma que muestra la pantalla. No lanza error.
+function normalizarCapturas(raw, team1, team2, n) {
+  const x = raw && typeof raw === "object" ? raw : {};
+  if (x.es_del_partido === false) return { estado: "otro_partido", n };
+  const local = equipoDeCaptura(x.local, team1);
+  const visitante = equipoDeCaptura(x.visitante, team2);
+  const avisos = (Array.isArray(x.avisos) ? x.avisos : []).map(a => textoCorto(a, 200)).filter(Boolean).slice(0, 5);
+  const hay = [local, visitante].some(t => t.titulares.length > 0 || t.ausentes.length > 0);
+  if (!hay) return { estado: "sin_datos", n, avisos };
+  return { estado: "leidas", n, local, visitante, avisos };
+}
+
+// Lee las capturas con la IA que escribe el análisis. No lanza error: si algo falla, devuelve estado "error".
+async function leerCapturas(provider, cfg, imagenes, team1, team2, league, t0) {
+  const n = imagenes.length;
+  try {
+    const texto = "Lee las capturas adjuntas y devuelve el JSON con este formato:\n" + JSON.stringify(CAPTURA_SCHEMA, null, 2);
+    const partes =
+      provider === "gemini"
+        ? [...imagenes.map(i => ({ inlineData: { mimeType: i.mime, data: i.data } })), { text: texto }]
+        : [...imagenes.map(i => ({ type: "image", source: { type: "base64", media_type: i.mime, data: i.data } })), { type: "text", text: texto }];
+    const system = capturasSystem(cfg, team1, team2, league);
+    const r =
+      provider === "gemini"
+        ? await geminiAnalysis(cfg, partes, t0, system, { maxMs: CAPTURAS_MS })
+        : await claudeAnalysis(cfg, partes, t0, system, { maxMs: CAPTURAS_MS });
+    return normalizarCapturas(r.analisis, team1, team2, n);
+  } catch (e) {
+    return { estado: "error", n, motivo: redactSecrets(textoCorto(e && e.message, 220)) || "error inesperado" };
+  }
+}
+
+// Las capturas que llegan en la consulta, comprobadas. Un formato raro se rechaza con un mensaje claro.
+function capturasDe(lista) {
+  if (lista === undefined || lista === null) return [];
+  if (!Array.isArray(lista))
+    throw new AppError("Las capturas llegaron en un formato que no se reconoce. Quítalas y vuelve a agregarlas.", 400);
+  if (lista.length > CAPTURAS_MAX)
+    throw new AppError("Solo se pueden mandar hasta " + CAPTURAS_MAX + " capturas por análisis.", 400);
+  return lista.map(f => {
+    const mime = String((f && f.mime) || "").toLowerCase();
+    const data = String((f && f.data) || "");
+    if (!CAPTURAS_MIMES.includes(mime) || !data || data.length > CAPTURA_B64_MAX || !/^[A-Za-z0-9+/]+=*$/.test(data))
+      throw new AppError("Una de las capturas no se pudo leer. Quítala y vuelve a agregarla.", 400);
+    return { mime, data };
+  });
+}
+
+// Tiempo máximo de una consulta de IA: el del análisis completo, o el que pida la llamada (la lectura de capturas).
+const topeMs = opts => (opts && opts.maxMs ? Math.min(TOTAL_BUDGET_MS, opts.maxMs) : TOTAL_BUDGET_MS);
+
 
 /* ══ PICK ALTERNATIVO (otros mercados del mismo partido) ═══════════════════════════════════════════════
    Cuando el pick del mercado elegido sale con menos de 60 % de confianza, el bot revisa los DEMÁS mercados de ese partido
@@ -4701,6 +4824,7 @@ function altSystemPrompt(cfg) {
     "Analizas SOLO con los datos que recibes: la forma de los últimos 5 partidos, las estadísticas ya calculadas de cada mercado ('estadisticas') " +
     "y las cuotas reales ('opciones'). No inventes lesiones, noticias, alineaciones, estadísticas ni cuotas. " +
     (cfg.nota ? cfg.nota + " " : "") +
+    (cfg.capturas ? CAPTURA_NOTA + " " : "") +
     "Reglas: (1) La confianza es tu estimación honesta de que esa selección se cumpla; no la subas para tener algo que ofrecer. " +
     "Si ningún mercado tiene una selección clara, pon confianzas bajas (50 o menos): es una respuesta válida y útil. " +
     "(2) " + (cfg.muestra || "Cinco partidos son una muestra pequeña: ") + "la confianza no pasa de " + altCap(cfg) + ". " +
@@ -4960,6 +5084,10 @@ export default async function handler(req, res) {
         500
       );
 
+    /* Capturas de pantalla (alineaciones, lesionados y suspendidos): la IA las lee mientras se buscan los datos. */
+    const imagenes = capturasDe(b.images);
+    const lecturaCapturas = imagenes.length ? leerCapturas(provider, cfg, imagenes, team1, team2, league, t0) : null;
+
     /* 1-3. Datos reales: equipos, últimos 5, próximo partido, cuotas */
     const args = { team1, team2, league, mkc };
     let nbaFree = freeNba;
@@ -5041,6 +5169,10 @@ export default async function handler(req, res) {
     const probModelo = mk && data.modelo ? data.modelo.todas(mk, effLine) : null;
     if (mstats && probModelo) mstats.payload.probabilidad_modelo_pct = probModelo;
 
+    // Lo que se leyó de las capturas (si se mandó alguna) entra al análisis como datos del usuario.
+    const capturas = lecturaCapturas ? await lecturaCapturas : null;
+    const capturasOk = capturas && capturas.estado === "leidas" ? capturas : null;
+
     /* 4. Análisis de Claude con datos reales */
     const payload = {
       partido: t1.name + " (local) vs " + t2.name + " (visitante)",
@@ -5073,9 +5205,12 @@ export default async function handler(req, res) {
     }
     if (data.payloadExtra) Object.assign(payload, data.payloadExtra);
     payload.avisos_de_datos = avisos;
+    if (capturasOk) payload.capturas_del_usuario = { nota: CAPTURA_NOTA_DATOS, local: capturasOk.local, visitante: capturasOk.visitante };
+    // Con capturas, la IA sabe que sus bajas y alineaciones sí son datos, aunque la nota del deporte diga otra cosa.
+    const aiCfgUso = capturasOk ? { ...aiCfg, capturas: true } : aiCfg;
 
     const ai = await aiAnalysis(
-      provider, aiCfg, payload, { cols, mercadoCuotas, hasOdds, mk }, t0
+      provider, aiCfgUso, payload, { cols, mercadoCuotas, hasOdds, mk }, t0
     );
     const analisis = ai.analisis;
     const aiAlertas = (Array.isArray(analisis.alertas) ? analisis.alertas : []).map(String); // las de la IA, antes de sumar las de los datos
@@ -5118,7 +5253,7 @@ export default async function handler(req, res) {
     let alternativa = null;
     if (mk && conf < ALT_MIN_CONF && altEnabled())
       alternativa = await buildAlternative({
-        provider, cfg: aiCfg, mk, data, t1, t2, s1, s2, rows1, rows2, modelo: data.modelo, conf, t0,
+        provider, cfg: aiCfgUso, mk, data, t1, t2, s1, s2, rows1, rows2, modelo: data.modelo, conf, t0,
         base: altBase(payload),
         principal: {
           mercado: mk.label,
@@ -5163,6 +5298,7 @@ export default async function handler(req, res) {
         : null,
       analisis,
       alternativa,
+      ...(capturas ? { capturas_leidas: capturas } : {}),
       meta: {
         datos: freeFootball
           ? "football-data.org + The Odds API"
