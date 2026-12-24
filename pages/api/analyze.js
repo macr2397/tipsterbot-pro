@@ -2985,11 +2985,11 @@ const bdlWindowGames = (ids, start, end) =>
 const ofTeam = (g, id) => g.home.id === id || g.away.id === id;
 
 // El orden de la API no está documentado: se ordena aquí (más reciente primero).
-const nbaLastFive = (games, id) =>
+const nbaFinished = (games, id) =>
   games
     .filter(g => g.finished && ofTeam(g, id))
-    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.id - a.id))
-    .slice(0, 5);
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.id - a.id));
+const nbaLastFive = (games, id) => nbaFinished(games, id).slice(0, 5);
 
 function nbaRow(g, teamId) {
   const home = g.home.id === teamId;
@@ -3125,6 +3125,10 @@ const NBA_NOTE =
   "seguida o viene de muchos partidos en pocos días, tenlo en cuenta. Los datos gratuitos NO traen lesiones, alineaciones " +
   "ni estadísticas por jugador: avísalo en 'alertas', usa solo lo que el usuario escriba en 'contexto_del_usuario' y baja la confianza.";
 
+// Lo que la IA debe saber de la muestra de la NBA: las probabilidades usan todos los partidos de la ventana, no solo 5.
+const NBA_MUESTRA =
+  "La base son los partidos terminados de los últimos " + NBA_DAYS_BACK + " días de cada equipo: aun así es una muestra limitada; ";
+
 /* ── Todo junto (misma forma de respuesta que loadFootballFD) ────────── */
 
 async function loadNbaFree(cfg, { team1, team2, mkc }) {
@@ -3193,11 +3197,26 @@ async function loadNbaFree(cfg, { team1, team2, mkc }) {
     "Si sabes de alguna, escríbela en «Contexto adicional» y vuelve a analizar."
   );
 
+  /* 4. Base de los mercados y del modelo: TODOS los terminados de la ventana (ya descargados, sin consultas extra).
+        La tabla y la forma de pantalla siguen siendo los últimos 5. */
+  const rows1 = nbaFinished(all, t1.id).map(g => nbaRow(g, t1.id));
+  const rows2 = nbaFinished(all, t2.id).map(g => nbaRow(g, t2.id));
+  const resumenBase = (t, rows) => {
+    const a = aggregate(rows);
+    return { equipo: t.name, partidos: a.partidos, ganados: a.ganados, perdidos: a.perdidos, promedio_a_favor: a.prom_a, promedio_en_contra: a.prom_c };
+  };
+  const baseLocal = resumenBase(t1, rows1);
+  const baseVisitante = resumenBase(t2, rows2);
+  avisos.push(
+    "Base de la NBA: " + rows1.length + " partidos terminados de " + t1.name + " y " + rows2.length + " de " + t2.name +
+    " en los últimos " + NBA_DAYS_BACK + " días. La tabla y la forma de pantalla siguen siendo los últimos 5."
+  );
+
   const ref = next ? next.date : today;
   const comp = next && next.postseason ? "NBA (playoffs)" : next && next.cup ? "NBA Cup" : "NBA";
   const other = !!mkc && !isBaseMarket(mkc.mk); // un mercado distinto al ganador del partido
   return {
-    t1, t2, s1, s2, avisos, notas, prediccion: null, cuotas, planLimited: false,
+    t1, t2, s1, s2, rows1, rows2, avisos, notas, prediccion: null, cuotas, planLimited: false,
     marketAware: true,
     // Cuotas de los OTROS mercados de este mismo partido (pick alternativo); sin partido próximo no hay.
     altOdds: next
@@ -3213,6 +3232,12 @@ async function loadNbaFree(cfg, { team1, team2, mkc }) {
     competicion: comp,
     liga: { nombre: comp, logo: null },
     payloadExtra: {
+      base_de_partidos: {
+        nota: "Si hay un mercado elegido (mercado_analizado), sus estadísticas usan TODOS los partidos terminados de los últimos " +
+          NBA_DAYS_BACK + " días de cada equipo. La tabla y la forma de 'local' y 'visitante' muestran solo los últimos 5.",
+        local: baseLocal,
+        visitante: baseVisitante
+      },
       descanso_y_calendario: {
         fecha_de_referencia: ref,
         nota: "Días contados con la fecha del Este de EE. UU. (ET), la que usa la NBA.",
@@ -5141,7 +5166,7 @@ export default async function handler(req, res) {
     const aiBase = freeNfl
       ? { ...cfg, nota: cfg.nota + " " + NFL_NOTE }
       : nbaFree
-        ? { ...cfg, maxConf: 70, nota: cfg.nota + " " + NBA_NOTE }
+        ? { ...cfg, maxConf: 70, muestra: NBA_MUESTRA, nota: cfg.nota + " " + NBA_NOTE }
         : nhlFree
           ? data.modelo
             ? { ...cfg, nota: cfg.nota + " " + NHL_NOTE + " " + HOCKEY_MODELO_NOTE, muestra: HOCKEY_MUESTRA, modelo: true }
