@@ -181,6 +181,8 @@ Tu bot estará en una URL como: `https://tipsterbot-pro.vercel.app`
 
 > **Si agregas o cambias una variable después de desplegar:** Vercel solo la aplica a despliegues NUEVOS. Ve a **Deployments → los 3 puntos del último → Redeploy**.
 
+> **Duración del análisis:** el código pide hasta 180 segundos por análisis (`maxDuration` en `pages/api/analyze.js`), para que quepa también la revisión de otros mercados. Esa duración requiere el plan Pro de Vercel. Si el proyecto está en el plan gratis, Vercel la rechaza o corta antes: confírmalo en el panel del proyecto antes de desplegar.
+
 #### Variables opcionales
 
 | Nombre | Para qué sirve |
@@ -411,7 +413,7 @@ tipsterbot-pwa/
 | `No hay un partido próximo programado…` | No hay un partido pendiente entre esos dos equipos en las competiciones cubiertas | Es normal: el bot analiza solo la forma reciente |
 | `…ninguno llega a 60 % de confianza…` (tarjeta «Alternativa de otro mercado») | El bot revisó los otros mercados del partido y ninguno sale sólido | No es una falla: lo más prudente es no apostar ese partido o esperar a tener más datos |
 | `No se buscó otro mercado: falta la variable ODDS_API_KEY…` | Sin cuotas no se pueden comparar los mercados | Agrega la clave de The Odds API en Vercel y haz **Redeploy** |
-| `No se buscó otro mercado: el análisis ya usó casi todo el tiempo…` (o `ya no quedaba tiempo`) | Vercel corta cada análisis a los 60 segundos y el principal tardó mucho | Vuelve a intentarlo; no se gastó ningún crédito extra y el análisis principal sale completo |
+| `No se buscó otro mercado: el análisis ya usó casi todo el tiempo…` (o `ya no quedaba tiempo`) | El análisis principal tardó más de lo que quedaba (la función tiene 180 segundos; ver «Duración del análisis» en el despliegue) | Vuelve a intentarlo; no se gastó ningún crédito extra y el análisis principal sale completo |
 | `The Odds API todavía no tiene cuotas de los otros mercados de este partido` | Las casas aún no publican esos mercados | Es normal lejos del partido; prueba más cerca de la fecha |
 | `No se pudo revisar los otros mercados…` · `La IA no devolvió una revisión válida…` | Falló la IA o una consulta al revisar los otros mercados (por ejemplo, la cuota de Gemini) | El análisis principal es válido igual; espera un minuto y reintenta |
 | `El pick alternativo solo funciona con los datos gratuitos…` | El análisis salió del respaldo de pago (API-Sports) | Es normal: ahí no se revisan otros mercados |

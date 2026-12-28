@@ -16,7 +16,7 @@
 
 // bodyParser: con capturas de pantalla la consulta pesa hasta ~4 MB (Next.js solo acepta 1 MB si no se indica).
 // Vercel rechaza por su cuenta lo que pase de 4,5 MB; la app deja las capturas por debajo de este tope.
-export const config = { maxDuration: 60, api: { bodyParser: { sizeLimit: "4mb" } } };
+export const config = { maxDuration: 180, api: { bodyParser: { sizeLimit: "4mb" } } };
 
 const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
 // Se puede cambiar sin tocar código: variable ANTHROPIC_MODEL en Vercel.
@@ -25,8 +25,9 @@ const DEFAULT_MODEL = "claude-sonnet-5-5";
 // cuentan dentro de max_tokens. Con 2000 la respuesta podía cortarse a medias.
 // Es solo un tope: se paga únicamente lo que el modelo realmente genera.
 const MAX_OUTPUT_TOKENS = 8000;
-// Vercel corta la función a los 60 s: se deja margen para contestar con un error claro.
-const TOTAL_BUDGET_MS = 56000;
+// Vercel corta la función a los 180 s (maxDuration arriba; requiere el plan Pro). Este presupuesto cubre el análisis
+// principal y la revisión de otros mercados (cuando la confianza queda por debajo de 60 %). Se dejan 4 s para contestar.
+const TOTAL_BUDGET_MS = 176000;
 
 // Gemini (plan gratis). Se prueban en orden: si el primero ya gastó su cuota gratis del día, o
 // ya no existe, se sigue con el siguiente. Se puede cambiar con la variable GEMINI_MODEL en Vercel
