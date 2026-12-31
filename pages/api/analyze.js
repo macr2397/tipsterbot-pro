@@ -2679,6 +2679,30 @@ const NBA_ODDS_KEY = "basketball_nba";
 const ET_TZ = "America/New_York"; // BALLDONTLIE fecha los partidos en hora del Este de EE. UU.
 const NBA_DAYS_BACK = 40;
 const NBA_DAYS_AHEAD = 14;
+// La línea de mercado es la referencia de la NBA: la confianza de una selección no pasa de su probabilidad sin margen
+// (la de las casas) más TOLERANCIA puntos, y el sistema la recorta. Sin línea no hay referencia: la confianza se limita
+// a SIN_LINEA_MAX (lo mismo que sin datos). El modelo de los últimos 40 días es contexto, no la referencia.
+const NBA_LINEA = { TOLERANCIA: 5, SIN_LINEA_MAX: NO_DATA_MAX_CONF };
+
+// conf: la confianza de la IA; implied: probabilidad sin margen de cada selección (en %), o null sin cuotas; col: la selección elegida.
+// Devuelve la confianza ajustada y, si la bajó, el aviso para el usuario. Si la IA no reconoce la selección, se usa la mejor (como en hockey).
+function lineaNba(conf, implied, col) {
+  const probs = implied ? Object.values(implied).filter(v => Number.isFinite(v)) : [];
+  if (!probs.length) {
+    if (conf <= NBA_LINEA.SIN_LINEA_MAX) return { conf, alerta: null };
+    return {
+      conf: NBA_LINEA.SIN_LINEA_MAX,
+      alerta: "Sin línea de mercado para este partido: no hay referencia para la confianza, que queda en " + NBA_LINEA.SIN_LINEA_MAX + " % como máximo."
+    };
+  }
+  const p = Number.isFinite(implied[col]) ? implied[col] : Math.max(...probs);
+  const tope = Math.min(100, Math.round(p) + NBA_LINEA.TOLERANCIA);
+  if (conf <= tope) return { conf, alerta: null };
+  return {
+    conf: tope,
+    alerta: "Confianza ajustada a la línea de mercado: de " + conf + " % a " + tope + " % (las casas dan " + Math.round(p) + " % sin margen a esa selección)."
+  };
+}
 
 // ¿La liga escrita es la NBA? Sin liga se asume que sí.
 function wantsNba(leagueText) {
@@ -3122,6 +3146,10 @@ async function nbaOdds(next, t1, t2, nowMs, mkc, sportKey = NBA_ODDS_KEY, maxDay
 
 // Lo que la IA debe saber de los datos de la NBA (se suma a la nota de baloncesto).
 const NBA_NOTE =
+  "En la NBA la referencia principal es la línea de mercado: 'probabilidades_implicitas_sin_margen_pct' trae la probabilidad de cada " +
+  "selección sin el margen de las casas, y tu confianza parte de esa probabilidad. Los promedios de los últimos " + NBA_DAYS_BACK + " días, " +
+  "la forma y el descanso son contexto: solo te alejan de la línea si lo explicas en 'razon' con un dato concreto. Tu confianza no puede " +
+  "pasar de esa probabilidad + " + NBA_LINEA.TOLERANCIA + " puntos: el sistema la recorta. Si no hay cuotas, dilo en 'alertas': sin línea la confianza es baja. " +
   "En la NBA el descanso y las bajas pesan mucho: si 'descanso_y_calendario' indica que un equipo juega la segunda noche " +
   "seguida o viene de muchos partidos en pocos días, tenlo en cuenta. Los datos gratuitos NO traen lesiones, alineaciones " +
   "ni estadísticas por jugador: avísalo en 'alertas', usa solo lo que el usuario escriba en 'contexto_del_usuario' y baja la confianza.";
@@ -3234,7 +3262,8 @@ async function loadNbaFree(cfg, { team1, team2, mkc }) {
     liga: { nombre: comp, logo: null },
     payloadExtra: {
       base_de_partidos: {
-        nota: "Si hay un mercado elegido (mercado_analizado), sus estadísticas usan TODOS los partidos terminados de los últimos " +
+        nota: "Contexto, no la referencia: la referencia es la línea de mercado (probabilidades_implicitas_sin_margen_pct). " +
+          "Si hay un mercado elegido (mercado_analizado), sus estadísticas usan TODOS los partidos terminados de los últimos " +
           NBA_DAYS_BACK + " días de cada equipo. La tabla y la forma de 'local' y 'visitante' muestran solo los últimos 5.",
         local: baseLocal,
         visitante: baseVisitante
@@ -4861,6 +4890,7 @@ function altSystemPrompt(cfg) {
     "(6) Si una cuota trae la nota de que es de referencia, no la presentes como la cuota de una casa. " +
     "(7) No evalúes el mercado del análisis principal (ya salió con poca confianza). " +
     (cfg.modelo ? "(8) Si una opción trae 'probabilidad_modelo_pct', tu confianza para ella no puede pasar de ese valor + " + HOCKEY.TOLERANCIA + ": el sistema la recorta. " : "") +
+    (cfg.lineaRef ? "(9) En la NBA la confianza de cada selección no pasa de su 'probabilidad_implicita_pct' + " + NBA_LINEA.TOLERANCIA + ": el sistema la recorta. " : "") +
     "Devuelves un objeto en 'evaluaciones' por cada mercado candidato, con 'mercado_id' igual al recibido y 'pick_col' igual a una de las 'pick_col' de sus 'opciones'. " +
     "Respondes ÚNICAMENTE con un objeto JSON válido, sin texto adicional, sin markdown y sin backticks."
   );
@@ -4908,6 +4938,8 @@ function altRank(cfg, evid, ai) {
     if (e.datos === "parciales") conf = Math.min(conf, PARTIAL_DATA_MAX_CONF);
     if (opt.modeloPct != null) conf = Math.min(conf, Math.round(opt.modeloPct) + HOCKEY.TOLERANCIA); // tope del modelo de hockey
     if (opt.prob < ALT_MIN_IMPLIED) conf = Math.min(conf, ALT_LOW_IMPLIED_CAP);
+    // NBA: cada selección no pasa de su probabilidad sin margen + NBA_LINEA.TOLERANCIA (la línea de mercado es la referencia).
+    if (cfg.lineaRef && Number.isFinite(opt.prob)) conf = Math.min(conf, Math.round(opt.prob) + NBA_LINEA.TOLERANCIA);
     const cur = best.get(e.m.id);
     if (cur && cur.confianza >= conf) continue;
     best.set(e.m.id, {
@@ -5167,7 +5199,7 @@ export default async function handler(req, res) {
     const aiBase = freeNfl
       ? { ...cfg, nota: cfg.nota + " " + NFL_NOTE }
       : nbaFree
-        ? { ...cfg, maxConf: 70, muestra: NBA_MUESTRA, nota: cfg.nota + " " + NBA_NOTE }
+        ? { ...cfg, maxConf: 70, muestra: NBA_MUESTRA, nota: cfg.nota + " " + NBA_NOTE, lineaRef: true }
         : nhlFree
           ? data.modelo
             ? { ...cfg, nota: cfg.nota + " " + NHL_NOTE + " " + HOCKEY_MODELO_NOTE, muestra: HOCKEY_MUESTRA, modelo: true }
@@ -5222,12 +5254,12 @@ export default async function handler(req, res) {
     }
     if (mstats) payload.mercado_analizado = mstats.payload;
     if (data.modelo) payload.modelo_del_partido = data.modelo.resumen;
-    if (mk && !isBaseMarket(mk) && hasOdds) {
-      const implied = impliedProbs(cuotas, cols, impliedTotal(mk));
-      if (implied) {
-        payload.probabilidades_implicitas_sin_margen_pct = implied;
-        if (mk.kind === "dc" && mk.ref3) payload.doble_oportunidad_a_partir_del_1X2 = dcFrom3way(implied);
-      }
+    // La probabilidad sin margen de la línea de mercado. En la NBA es la referencia de la confianza, también para el ganador.
+    const esLineaNba = !!aiBase.lineaRef;
+    const impliedMain = hasOdds && (esLineaNba || (mk && !isBaseMarket(mk))) ? impliedProbs(cuotas, cols, impliedTotal(mk)) : null;
+    if (impliedMain) {
+      payload.probabilidades_implicitas_sin_margen_pct = impliedMain;
+      if (mk && mk.kind === "dc" && mk.ref3) payload.doble_oportunidad_a_partir_del_1X2 = dcFrom3way(impliedMain);
     }
     if (data.payloadExtra) Object.assign(payload, data.payloadExtra);
     payload.avisos_de_datos = avisos;
@@ -5255,6 +5287,9 @@ export default async function handler(req, res) {
     const tope = topeDelModelo(probModelo, colPick);
     const confSinTope = conf;
     if (tope && conf > tope.tope) conf = tope.tope;
+    // NBA: la confianza no pasa de la probabilidad de la línea de mercado para la selección elegida (ver lineaNba).
+    const ajusteLinea = esLineaNba ? lineaNba(conf, impliedMain, colPick) : null;
+    if (ajusteLinea) conf = ajusteLinea.conf;
     analisis.confianza = conf;
     analisis.nivel = conf >= 70 ? "strong" : conf >= 55 ? "medium" : "risky";
     analisis.pick = analisis.pick || "Sin pick claro";
@@ -5266,6 +5301,7 @@ export default async function handler(req, res) {
       analisis.alertas.push(
         "Confianza ajustada al modelo de hockey: de " + confSinTope + " % a " + conf + " % (el modelo da " + tope.prob + " % a esa selección)."
       );
+    if (ajusteLinea && ajusteLinea.alerta) analisis.alertas.push(ajusteLinea.alerta);
     if (mstats && mstats.datos === "sin_datos") analisis.stake = "Sin stake: no hay datos verificados de este mercado";
     // Hockey: el stake lo fija la regla, no la IA. Usa la probabilidad de la columna elegida, la misma que usa el tope.
     else if (cfg.key === "hockey") analisis.stake = stakeHockey(probModelo && probModelo[colPick] !== undefined ? probModelo[colPick] : null, conf);
