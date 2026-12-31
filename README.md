@@ -2,7 +2,7 @@
 
 Bot de análisis de apuestas deportivas con **datos reales** e **IA**. Funciona como app nativa en **iPhone, Android y Windows** sin App Store ni Play Store.
 
-**Versión 100% gratis** (fútbol, NBA, NFL, NHL y MLB): equipos y últimos 5 partidos de **football-data.org** (fútbol), **BALLDONTLIE** (NBA y NFL), la API pública de la **NHL** (hockey) y la API pública de la **MLB** (béisbol), cuotas de **The Odds API** y análisis de **Gemini**. No hace falta tarjeta de crédito. Incluye **mercados dedicados** por deporte (1X2, totales, hándicap, córners, tarjetas, jugadores…): cada uno se analiza con sus propias estadísticas y cuotas.
+**Versión 100% gratis** (fútbol, NBA, NFL, NHL y MLB): equipos y últimos 5 partidos de **football-data.org** (fútbol; en la Premier, además, córners, tarjetas y remates de **football-data.co.uk**), **BALLDONTLIE** (NBA y NFL), la API pública de la **NHL** (hockey) y la API pública de la **MLB** (béisbol), cuotas de **The Odds API** y análisis de **Gemini**. No hace falta tarjeta de crédito. Incluye **mercados dedicados** por deporte (1X2, totales, hándicap, córners, tarjetas, jugadores…): cada uno se analiza con sus propias estadísticas y cuotas.
 
 ---
 
@@ -22,6 +22,7 @@ Bot de análisis de apuestas deportivas con **datos reales** e **IA**. Funciona 
 ### Qué cubre la versión gratis
 
 - **Fútbol de estas 12 competiciones:** Premier League, Championship, La Liga, Bundesliga, Serie A, Ligue 1, Eredivisie, Primeira Liga, Brasileirão, Champions League, Eurocopa y Mundial. **En los menús de la app hoy aparecen 9** (todas menos Brasileirão, Eurocopa y Mundial, que se agregan al menú cuando tengan partidos).
+- **Premier League: córners, tarjetas y remates a puerta** de cada partido reciente, leídos del CSV público de **football-data.co.uk** (temporada actual y anterior). Cada partido se cruza por fecha, equipos y marcador final; si no coincide, el análisis avisa y ese partido queda sin estos datos. Tarjeta amarilla = 1 y roja = 2 (confirma la regla de tu casa). Los fueras de juego no vienen en esa fuente.
 - **NBA (baloncesto):** la forma de los últimos 5 partidos de cada equipo y, para las probabilidades, todos los partidos terminados de los últimos 40 días (en temporada son unos 17 por equipo, medido en la calibración de 2023-24 a 2026-27), días de descanso y cuotas del mercado que elijas (ganador, hándicap (spread), total de puntos, mitades, jugadores). Los 30 equipos están en el menú, con su nombre en inglés (Los Angeles Lakers, Boston Celtics…); la liga NBA ya viene elegida.
 - **NFL (fútbol americano):** últimos 5 partidos de cada equipo (con el marcador oficial y si se decidió en prórroga), si llegan de **semana corta** (menos de 6 días) o de **semana libre (bye)**, y cuotas del mercado que elijas: ganador, hándicap (spread), total de puntos y total de puntos de cada equipo. Los datos salen de **BALLDONTLIE** con **la misma clave de la NBA**. En la pantalla el deporte se llama **Americano**: los 32 equipos están en el menú (Kansas City Chiefs, Philadelphia Eagles…) y la liga NFL ya viene elegida. **Entre el Super Bowl (febrero) y el inicio de la temporada (septiembre) no hay partidos:** el bot avisa que la forma es vieja y limita la confianza a 25 %. En las primeras semanas de la temporada, la forma puede mezclar partidos del año pasado (el bot lo avisa).
 - **NHL (hockey):** la forma de los últimos 5 partidos de cada equipo (con el marcador oficial y si se decidió en prórroga o penales) y, para las probabilidades, hasta **30 partidos** por equipo con un modelo de goles (ver «Cómo se calcula el hockey»). Además, días de descanso y cuotas del mercado que elijas. Los datos salen de la API pública de la NHL (no pide clave). Los 32 equipos están en el menú (Boston Bruins, Toronto Maple Leafs…); la liga NHL ya viene elegida.
@@ -49,8 +50,8 @@ Qué datos gratis hay hoy para cada uno:
 |---------|--------------|--------|
 | Fútbol: 1X2, goles, doble oportunidad, BTTS, hándicap | Sí (resultados de los últimos 5 partidos) | Sí, cuando las casas ya publicaron el partido |
 | Fútbol: goles del 1er tiempo | Sí (marcador del descanso) | Si la casa lo publica |
-| Fútbol: córners y tarjetas | No (las APIs gratis no los traen) | Si la casa lo publica |
-| Fútbol: fueras de juego y remates a puerta | No | The Odds API no ofrece estos mercados |
+| Fútbol: córners, tarjetas y remates a puerta (solo Premier) | Sí, desde el CSV de football-data.co.uk, si el partido cruza (en otras ligas, no) | Córners y tarjetas: si la casa lo publica. Remates: no (The Odds API solo los trae por jugador) |
+| Fútbol: fueras de juego | No (ninguna fuente gratis los trae) | The Odds API no ofrece estos mercados |
 | NBA: ganador, hándicap (spread) y total de puntos | Sí, con todos los partidos terminados de los últimos 40 días (el marcador final incluye la prórroga) | Sí, cuando las casas ya publicaron el partido |
 | NBA: mitades (ganador y total) | Sí, con los puntos por cuarto de BALLDONTLIE; si faltan, el bot lo avisa y baja la confianza | Si la casa lo publica (casas de EE. UU.) |
 | NBA: jugador (puntos, rebotes, bloqueos) | No | Si la casa lo publica (casas de EE. UU.) |
@@ -122,6 +123,7 @@ En conjunto, pasó de 2.6387 a 2.6296 por partido, y en cada temporada el result
 | Servicio | Límite gratis |
 |----------|---------------|
 | football-data.org | 10 consultas por minuto |
+| football-data.co.uk (solo Premier) | Sin clave ni límite publicado. El bot baja dos archivos CSV (temporada actual y anterior) y los guarda 6 horas. Es un archivo público: **solo para uso personal**. El sitio no publica una licencia explícita para sus CSV; antes de cualquier uso público o comercial, hay que preguntarle |
 | BALLDONTLIE (NBA y NFL) | 5 consultas por minuto en total (un análisis usa 2; si repites el mismo partido, el bot guarda los datos 5 minutos) |
 | API de la NHL y API de la MLB | Sin clave ni límite publicado. Un análisis hace 2 consultas por deporte (una por equipo) y el bot guarda los datos 5 minutos. Son APIs públicas, **solo para uso personal** (ver «Uso de los datos») |
 | The Odds API | 500 créditos al mes. Un análisis gasta 1 crédito por cada región configurada (1 por defecto); los mercados adicionales (córners, tarjetas, 1er tiempo, mitades, jugadores) solo gastan si hay cuotas de ese partido. **Si el pick sale con menos de 60 % de confianza, el bot revisa otros mercados del partido y gasta de 1 a 6 créditos más** (ver «Pick alternativo»; se apaga con `ALT_PICK=off`). Se renuevan el día 1 |

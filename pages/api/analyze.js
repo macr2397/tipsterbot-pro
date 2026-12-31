@@ -218,8 +218,8 @@ const PARTIAL_DATA_MAX_CONF = 60; // tope si los datos son incompletos
 const OU = ["MAS", "MENOS"];
 
 const FALTA_EXTRA_FUTBOL =
-  "Las fuentes gratuitas (football-data.org) no traen córners, tarjetas, fueras de juego ni remates de los partidos recientes: " +
-  "no hay estadísticas propias de este mercado.";
+  "Las fuentes gratuitas no traen córners, tarjetas, fueras de juego ni remates de estos partidos recientes " +
+  "(en la Premier salen de football-data.co.uk, solo si cruzan con el partido): no hay estadísticas propias de este mercado.";
 const FALTA_JUGADOR =
   "Las fuentes gratuitas no incluyen estadísticas por jugador (ni alineaciones ni si va a jugar): no hay forma de medir su rendimiento reciente.";
 
@@ -1569,7 +1569,180 @@ function fdRow(m, teamId) {
   return row;
 }
 
-const summarizeFd = (rows, teamId) => aggregate(rows.map(m => fdRow(m, teamId)));
+// Resumen de la forma reciente. extOfMatch (opcional) añade córners, tarjetas y remates de cada partido.
+const summarizeFd = (rows, teamId, extOfMatch) => aggregate(rows.map(m => {
+  const row = fdRow(m, teamId);
+  const ext = extOfMatch ? extOfMatch(m, teamId) : null;
+  if (ext) row.ext = ext;
+  return row;
+}));
+
+/* ══ PREMIER LEAGUE: córners, tarjetas y remates desde football-data.co.uk ═══════════════
+   football-data.org no trae córners, tarjetas ni remates. El CSV público de la Premier (E0.csv) sí trae,
+   por partido: córners (HC/AC), tarjetas (HY/AY y HR/AR), remates a puerta (HST/AST) y el marcador.
+   Cada partido reciente de football-data.org se cruza con ese CSV por fecha (hora del Reino Unido),
+   equipos y marcador final. Si algo no coincide, ese partido queda sin estos datos.
+   Los fueras de juego no están en el CSV.                                                              */
+
+const PL_CSV_URL = "https://www.football-data.co.uk/mmz4281"; // + /TEMPORADA/E0.csv (2627 = 2026-27)
+const PL_CACHE_MS = 6 * 3600e3;
+
+// [nombre en el CSV, código de tres letras de football-data.org, otros nombres con los que aparece]
+const PL_EQUIPOS = [
+  ["Arsenal", "ARS", []],
+  ["Aston Villa", "AVL", []],
+  ["Bournemouth", "BOU", []],
+  ["Brentford", "BRE", []],
+  ["Brighton", "BHA", ["brighton and hove albion", "brighton hove albion"]],
+  ["Burnley", "BUR", []],
+  ["Chelsea", "CHE", []],
+  ["Coventry", "COV", ["coventry city"]],
+  ["Crystal Palace", "CRY", []],
+  ["Everton", "EVE", []],
+  ["Fulham", "FUL", []],
+  ["Hull", "HUL", ["hull city"]],
+  ["Ipswich", "IPS", ["ipswich town"]],
+  ["Leeds", "LEE", ["leeds united"]],
+  ["Leicester", "LEI", ["leicester city"]],
+  ["Liverpool", "LIV", []],
+  ["Man City", "MCI", ["manchester city"]],
+  ["Man United", "MUN", ["manchester united"]],
+  ["Newcastle", "NEW", ["newcastle united"]],
+  ["Nott'm Forest", "NFO", ["nottingham forest"]],
+  ["Southampton", "SOU", []],
+  ["Sunderland", "SUN", []],
+  ["Tottenham", "TOT", ["tottenham hotspur", "spurs"]],
+  ["West Ham", "WHU", ["west ham united"]],
+  ["Wolves", "WOL", ["wolverhampton wanderers", "wolverhampton"]]
+];
+
+// Nombre → clave comparable: sin tildes ni puntuación, en minúsculas, sin "FC" ni "AFC".
+const claveEquipo = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+  .replace(/&/g, " and ").replace(/['’.]/g, "").replace(/\b(fc|afc)\b/g, " ").replace(/\s+/g, " ").trim();
+const PL_POR_TLA = new Map();
+const PL_POR_NOMBRE = new Map();
+for (const [csv, tla, otros] of PL_EQUIPOS) {
+  PL_POR_TLA.set(tla, csv);
+  for (const n of [csv, ...otros]) PL_POR_NOMBRE.set(claveEquipo(n), csv);
+}
+
+// Nombre del equipo en el CSV, por código de tres letras o, si falta, por nombre. null si no es de la Premier.
+function plNombreCsv(equipo) {
+  if (!equipo) return null;
+  if (equipo.tla && PL_POR_TLA.has(equipo.tla)) return PL_POR_TLA.get(equipo.tla);
+  for (const n of [equipo.name, equipo.shortName]) {
+    const k = claveEquipo(n);
+    if (k && PL_POR_NOMBRE.has(k)) return PL_POR_NOMBRE.get(k);
+  }
+  return null;
+}
+
+// Temporadas que se leen: la actual y la anterior (un equipo puede tener sus últimos 5 partidos en la anterior).
+function plTemporadas(nowMs) {
+  const d = new Date(nowMs);
+  const inicio = d.getUTCMonth() >= 7 ? d.getUTCFullYear() : d.getUTCFullYear() - 1; // la temporada empieza en agosto
+  const yy = y => String(y % 100).padStart(2, "0");
+  return [yy(inicio) + yy(inicio + 1), yy(inicio - 1) + yy(inicio)];
+}
+
+// Fecha (aaaa-mm-dd) de un partido en hora del Reino Unido, que es como la escribe football-data.co.uk.
+const fechaUk = utcDate =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" })
+    .format(new Date(utcDate));
+const clavePartido = (fecha, local, visitante) => fecha + "|" + local + "|" + visitante;
+
+// Separa una línea de CSV respetando las comillas.
+function splitCsvLinea(linea) {
+  const out = [];
+  let cur = "";
+  let entre = false;
+  for (let i = 0; i < linea.length; i++) {
+    const ch = linea[i];
+    if (entre) {
+      if (ch === '"' && linea[i + 1] === '"') { cur += '"'; i++; }
+      else if (ch === '"') entre = false;
+      else cur += ch;
+    } else if (ch === '"') entre = true;
+    else if (ch === ",") { out.push(cur); cur = ""; }
+    else cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+const PL_COLUMNAS = ["Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG", "HC", "AC", "HY", "AY", "HR", "AR", "HST", "AST"];
+const csvNumero = v => {
+  const s = v === undefined ? "" : String(v).trim();
+  return s !== "" && Number.isFinite(Number(s)) ? Number(s) : null;
+};
+// "dd/mm/aaaa" (o "dd/mm/aa") → "aaaa-mm-dd"
+const csvFecha = v => {
+  const m = String(v || "").trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
+  if (!m) return null;
+  const año = m[3].length === 2 ? "20" + m[3] : m[3];
+  return año + "-" + m[2].padStart(2, "0") + "-" + m[1].padStart(2, "0");
+};
+
+// Lee un E0.csv y devuelve un partido por línea. Si faltan columnas, lanza error (no adivina posiciones).
+function leerPartidosPl(texto) {
+  const lineas = String(texto || "").replace(/^\uFEFF/, "").split(/\r?\n/).filter(l => l.trim() !== "");
+  if (lineas.length < 2) throw new Error("el archivo viene vacío");
+  const cab = splitCsvLinea(lineas[0]).map(c => c.trim());
+  const faltan = PL_COLUMNAS.filter(c => !cab.includes(c));
+  if (faltan.length) throw new Error("al archivo le faltan las columnas " + faltan.join(", "));
+  const ix = Object.fromEntries(PL_COLUMNAS.map(c => [c, cab.indexOf(c)]));
+  const partidos = [];
+  for (const linea of lineas.slice(1)) {
+    const v = splitCsvLinea(linea);
+    const fecha = csvFecha(v[ix.Date]);
+    if (!fecha) continue;
+    partidos.push({
+      fecha,
+      local: (v[ix.HomeTeam] || "").trim(),
+      visitante: (v[ix.AwayTeam] || "").trim(),
+      fthg: csvNumero(v[ix.FTHG]), ftag: csvNumero(v[ix.FTAG]),
+      hc: csvNumero(v[ix.HC]), ac: csvNumero(v[ix.AC]),
+      hy: csvNumero(v[ix.HY]), ay: csvNumero(v[ix.AY]),
+      hr: csvNumero(v[ix.HR]), ar: csvNumero(v[ix.AR]),
+      hst: csvNumero(v[ix.HST]), ast: csvNumero(v[ix.AST])
+    });
+  }
+  return partidos;
+}
+
+// Descarga las temporadas del CSV (si una falla, se usa la otra) y devuelve un índice por fecha y equipos.
+async function cargarPartidosPl(nowMs) {
+  const res = await Promise.allSettled(plTemporadas(nowMs).map(async temp => {
+    const r = await fetchWithTimeout(PL_CSV_URL + "/" + temp + "/E0.csv", {}, 8000, "football-data.co.uk");
+    if (!r.ok) throw new Error("respondió con el error " + r.status);
+    return leerPartidosPl(await r.text());
+  }));
+  const partidos = res.filter(r => r.status === "fulfilled").flatMap(r => r.value);
+  if (!partidos.length) throw new Error(res.map(r => (r.reason && r.reason.message) || "sin datos").join("; "));
+  const indice = new Map();
+  for (const p of partidos) indice.set(clavePartido(p.fecha, p.local, p.visitante), p);
+  return indice;
+}
+
+// Córners, tarjetas y remates de un partido de la Premier, vistos desde uno de sus equipos (tarjeta amarilla = 1, roja = 2).
+// null si el CSV no tiene el partido o si el marcador no coincide con el de football-data.org.
+const tarjetasPl = (amarillas, rojas) => (amarillas === null || rojas === null ? null : amarillas + 2 * rojas);
+function extPlDePartido(indice, m, teamId) {
+  if (!indice || !isFdFinished(m)) return null;
+  const local = plNombreCsv(m.homeTeam);
+  const visitante = plNombreCsv(m.awayTeam);
+  if (!local || !visitante) return null;
+  const p = indice.get(clavePartido(fechaUk(m.utcDate), local, visitante));
+  if (!p || p.fthg !== m.score.fullTime.home || p.ftag !== m.score.fullTime.away) return null;
+  const esLocal = m.homeTeam.id === teamId;
+  const casa = { corners: p.hc, tarjetas: tarjetasPl(p.hy, p.hr), remates: p.hst };
+  const fuera = { corners: p.ac, tarjetas: tarjetasPl(p.ay, p.ar), remates: p.ast };
+  const [propio, rival] = esLocal ? [casa, fuera] : [fuera, casa];
+  return {
+    corners_f: propio.corners, corners_c: rival.corners,
+    tarjetas_f: propio.tarjetas, tarjetas_c: rival.tarjetas,
+    remates_f: propio.remates, remates_c: rival.remates
+  };
+}
 
 /* ── Cuotas: The Odds API ─────────────────────────────────────────────── */
 
@@ -2223,8 +2396,38 @@ async function loadFootballFD(cfg, { team1, team2, league, mkc }) {
     : new AppError("football-data.org no tiene partidos recientes de " + t.name + ".", 422);
   if (!rows1.length) throw noRows(t1, h1);
   if (!rows2.length) throw noRows(t2, h2);
-  let s1 = summarizeFd(rows1, t1.id);
-  let s2 = summarizeFd(rows2, t2.id);
+  /* 2b. Premier: córners, tarjetas y remates del CSV de football-data.co.uk (si falla, el análisis sigue sin ellos) */
+  let extPl = null;
+  if ([...rows1, ...rows2].some(m => m.competition && m.competition.code === "PL")) {
+    try {
+      extPl = await memo("pl-csv:" + plTemporadas(nowMs).join("-"), PL_CACHE_MS, () => cargarPartidosPl(nowMs));
+    } catch (e) {
+      avisos.push(
+        "No pude leer football-data.co.uk (" + ((e && e.message) || "error desconocido") + "): " +
+        "córners, tarjetas y remates de la Premier no tienen datos en este análisis."
+      );
+    }
+  }
+  const extFn = extPl ? (m, id) => extPlDePartido(extPl, m, id) : null;
+  let s1 = summarizeFd(rows1, t1.id, extFn);
+  let s2 = summarizeFd(rows2, t2.id, extFn);
+  if (extPl) {
+    const pl = [...new Map([...rows1, ...rows2]
+      .filter(m => m.competition && m.competition.code === "PL")
+      .map(m => [m.id, m])).values()];
+    const sin = pl.filter(m => !extPlDePartido(extPl, m, m.homeTeam.id));
+    if (sin.length)
+      avisos.push(
+        "No pude cruzar con football-data.co.uk estos partidos de la Premier (no están o el marcador no coincide): " +
+        sin.slice(0, 4).map(m => m.homeTeam.name + " " + m.score.fullTime.home + "-" + m.score.fullTime.away + " " + m.awayTeam.name).join("; ") +
+        (sin.length > 4 ? " y " + (sin.length - 4) + " más" : "") + ". Sus córners, tarjetas y remates no se cuentan."
+      );
+    if (pl.length > sin.length)
+      avisos.push(
+        "Córners, tarjetas y remates de la Premier vienen de football-data.co.uk (tarjeta amarilla = 1, roja = 2). " +
+        "Los fueras de juego no están en esa fuente."
+      );
+  }
 
   const short = [[t1, rows1, h1], [t2, rows2, h2]]
     .filter(([, rows, h]) => rows.length < 5 && h.incomplete)
