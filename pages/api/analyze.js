@@ -3426,6 +3426,54 @@ const nhlSeasonGames = tla =>
     return body.games.map(nhlGame).filter(Boolean);
   });
 
+/* ── NHL: bajas oficiales del partido (jugadores que no van a jugar) ──────
+   La NHL publica en cada partido la lista de bajas de cada equipo («scratches»). Solo se llena cuando la NHL la publica:
+   antes viene vacía, y eso NO quiere decir que no haya bajas. La NHL no dice el motivo de cada baja. */
+
+const NHL_BAJAS_MS = 5000; // si la NHL tarda más, el análisis sigue sin las bajas (no se alarga)
+
+// Nunca lanza error: si la consulta falla, devuelve estado «no_disponible» y el análisis sigue sin esa lista.
+async function nhlBajasOficiales(next) {
+  const nombre = p => [apiText(p && p.firstName), apiText(p && p.lastName)].filter(Boolean).join(" ").trim();
+  const url = NHL_BASE + "/gamecenter/" + encodeURIComponent(String(next.id)) + "/right-rail";
+  try {
+    const res = await fetchWithTimeout(url, { headers: { Accept: "application/json" } }, NHL_BAJAS_MS, "NHL (api-web.nhle.com)");
+    const body = await res.json().catch(() => null);
+    if (!res.ok) return { estado: "no_disponible", motivo: "la NHL respondió con el error " + res.status };
+    const info = body && body.gameInfo;
+    if (!info || !info.homeTeam || !info.awayTeam || !Array.isArray(info.homeTeam.scratches) || !Array.isArray(info.awayTeam.scratches))
+      return { estado: "no_disponible", motivo: "la NHL devolvió un formato que no reconozco" };
+    const local = info.homeTeam.scratches.map(nombre).filter(Boolean);
+    const visitante = info.awayTeam.scratches.map(nombre).filter(Boolean);
+    return { estado: local.length || visitante.length ? "publicadas" : "sin_bajas_publicadas", local, visitante };
+  } catch (e) {
+    const motivo = e && e.timedOut ? "la NHL tardó más de " + Math.round(NHL_BAJAS_MS / 1000) + " s" : "no se pudo conectar con la NHL";
+    return { estado: "no_disponible", motivo };
+  }
+}
+
+// Lo que recibe la IA («bajas_oficiales») y lo que ve el usuario en las alertas. t1 es el local y t2 el visitante.
+function nhlBajasPayload(b, t1, t2, avisos) {
+  const fuente = "NHL (api-web.nhle.com), lista de bajas del partido";
+  const nota =
+    "Son jugadores que la NHL marcó como no disponibles para este partido (lesionados, suspendidos o sin uso). " +
+    "La NHL no dice el motivo: no lo inventes. Trátalos como dato confirmado y menciónalos en 'alertas'. " +
+    "Si las listas vienen vacías, la NHL aún no las publica o no hay bajas: no digas que no hay bajas.";
+  if (b.estado === "no_disponible") {
+    avisos.push("No pude consultar las bajas oficiales de la NHL: " + b.motivo + ". El análisis sigue sin ese dato.");
+    return { estado: b.estado, fuente, nota, local: { equipo: t1.name, bajas: null }, visitante: { equipo: t2.name, bajas: null } };
+  }
+  if (b.estado === "sin_bajas_publicadas") {
+    avisos.push("La NHL todavía no publica bajas para este partido. Una lista vacía no quiere decir que no haya bajas: vuelve a analizar más tarde.");
+  } else {
+    const partes = [];
+    if (b.local.length) partes.push(t1.name + ": " + b.local.join(", "));
+    if (b.visitante.length) partes.push(t2.name + ": " + b.visitante.join(", "));
+    avisos.push("Bajas oficiales de la NHL para este partido. " + partes.join(". ") + ". La NHL no dice el motivo de cada baja.");
+  }
+  return { estado: b.estado, fuente, nota, local: { equipo: t1.name, bajas: b.local }, visitante: { equipo: t2.name, bajas: b.visitante } };
+}
+
 function nhlRow(g, teamId) {
   const home = g.home.id === teamId;
   const gf = home ? g.hs : g.vs;
@@ -3728,8 +3776,9 @@ const mlbTeamGames = (teamId, start, end) =>
 /* ── Lo que cambia entre las dos ligas ─────────────────────────────────── */
 
 const NHL_NOTE =
-  "Con los datos gratuitos de la NHL NO hay lesiones, alineaciones, portero titular ni estadísticas por jugador, y el portero pesa mucho: " +
+  "Con los datos gratuitos de la NHL NO hay parte de lesiones, alineaciones, portero titular ni estadísticas por jugador, y el portero pesa mucho: " +
   "avísalo en 'alertas', usa solo lo que el usuario escriba en 'contexto_del_usuario' y baja la confianza. " +
+  "Las bajas del partido vienen en 'bajas_oficiales' cuando la NHL las publica: si traen jugadores, menciónalos en 'alertas'. " +
   "Si 'descanso_y_calendario' indica que un equipo juega la segunda noche seguida o viene de muchos partidos en pocos días, tenlo en cuenta.";
 
 const MLB_NOTE =
@@ -3744,10 +3793,11 @@ const NHL_SPEC = {
   ventana: "en el calendario actual",
   baseOdds: "Ganador del partido (incl. prórroga y penales)",
   aviso:
-    "Sin lesiones, alineaciones ni portero titular: los datos gratuitos no los incluyen y en el hockey el portero cambia el partido. " +
-    "Si sabes de alguno, escríbelo en «Contexto adicional» y vuelve a analizar.",
+    "Sin parte de lesiones, alineaciones ni portero titular: los datos gratuitos no los incluyen y en el hockey el portero cambia el partido. " +
+    "Las bajas del partido sí vienen de la NHL cuando las publica. Si sabes de alguno más, escríbelo en «Contexto adicional» y vuelve a analizar.",
   counts: g => g.type === 2 || g.type === 3,
   row: nhlRow,
+  bajas: nhlBajasOficiales, // lista de bajas del próximo partido (ver arriba)
   async games(t1, t2) {
     const [a, b] = await Promise.all([nhlSeasonGames(t1.id), nhlSeasonGames(t2.id)]);
     const byId = new Map();
@@ -3757,14 +3807,18 @@ const NHL_SPEC = {
   sinPartidos: t =>
     "La NHL no tiene partidos terminados de " + t.name + " en el calendario actual (¿fuera de temporada, o la temporada aún no empieza?).",
   comp: g => (g && g.type === 3 ? "NHL (playoffs)" : g && g.type === 1 ? "NHL (pretemporada)" : "NHL"),
-  extra: ({ all, g1, g2, t1, t2, next, ref }) => ({
-    descanso_y_calendario: {
-      fecha_de_referencia: ref,
-      nota: "Días contados con la fecha del calendario de la NHL (hora del Este de EE. UU.). 'segundo_partido_en_dos_noches' = back-to-back.",
-      local: nbaRest(all, g1[0], t1.id, ref, !!next),
-      visitante: nbaRest(all, g2[0], t2.id, ref, !!next)
-    }
-  })
+  extra: async ({ all, g1, g2, t1, t2, next, ref, avisos, bajasP }) => {
+    const bajas = bajasP ? await bajasP : null; // se pidieron junto con las cuotas
+    return {
+      descanso_y_calendario: {
+        fecha_de_referencia: ref,
+        nota: "Días contados con la fecha del calendario de la NHL (hora del Este de EE. UU.). 'segundo_partido_en_dos_noches' = back-to-back.",
+        local: nbaRest(all, g1[0], t1.id, ref, !!next),
+        visitante: nbaRest(all, g2[0], t2.id, ref, !!next)
+      },
+      ...(bajas ? { bajas_oficiales: nhlBajasPayload(bajas, t1, t2, avisos) } : {})
+    };
+  }
 };
 
 const MLB_SPEC = {
@@ -3856,6 +3910,8 @@ async function loadLeagueFree(spec, cfg, { team1, team2, mkc }) {
   /* 3. Próximo partido y cuotas (opcionales: si faltan, se avisa) */
   const today = etDate(nowMs);
   const next = nbaUpcoming(all, t1.id, t2.id, nowMs);
+  // Las bajas oficiales (solo NHL) se piden a la vez que las cuotas: no alargan el análisis.
+  const bajasP = next && spec.bajas ? spec.bajas(next) : null;
   let cuotas = {};
   let odds = null;
   const notas = [];
@@ -3902,7 +3958,7 @@ async function loadLeagueFree(spec, cfg, { team1, team2, mkc }) {
   // Sin partido próximo no se sabe quién juega en casa: el modelo se calcula en campo neutral.
   const modelo = spec.modelo ? hockeyModel(rows1, rows2, !next) : null;
   if (modelo) avisos.push(HOCKEY_AVISO + (next ? " Se aplica la ventaja de local." : " Sin partido programado no se aplica la ventaja de local."));
-  const payloadExtra = spec.extra ? spec.extra({ all, g1, g2, t1, t2, next, ref, avisos, notas, mkc }) : null;
+  const payloadExtra = spec.extra ? await spec.extra({ all, g1, g2, t1, t2, next, ref, avisos, notas, mkc, bajasP }) : null;
   avisos.push(spec.aviso);
 
   const comp = spec.comp(next);
