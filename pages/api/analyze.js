@@ -1184,7 +1184,8 @@ function bestFor(cuotas, col) {
 }
 
 /* ══ FÚTBOL 100% GRATIS: football-data.org + The Odds API ═══════════════
-   Se usa cuando existe la variable FOOTBALL_DATA_TOKEN; sin ella el fútbol sigue con API-Football.
+   Se usa cuando existe la variable FOOTBALL_DATA_TOKEN (y para las ligas de football-data.co.uk sin plan gratis,
+   que no la piden); sin ella, las ligas del plan gratis de football-data.org siguen con API-Football.
    • football-data.org (plan gratis: 12 competiciones y 10 consultas por minuto):
      equipos, últimos 5 partidos y próximo partido.
    • The Odds API (plan gratis: 500 créditos al mes): cuotas 1X2 de varias casas. Pedir las cuotas
@@ -1211,11 +1212,47 @@ const FD_COMPETITIONS = [
 ];
 const FD_COVERAGE = FD_COMPETITIONS.map(c => c.nombre).join(", ");
 
+/* Ligas de football-data.co.uk sin plan gratis en football-data.org (ver "LIGAS DE FOOTBALL-DATA.CO.UK SIN PLAN GRATIS").
+   código · nombre en el menú y en los avisos · país · alias (lo que llega del formulario) · origen · archivo · liga dentro del archivo.
+   origen "europa" = CSV con córners, tarjetas y remates, y calendario en fixtures.csv; "paises" = solo resultados.
+   Ojo: el código EC es la Eurocopa en football-data.org; la National League de football-data.co.uk usa NLG. */
+const EMU_LIGAS = [
+  ["E2",  "League One",            "Inglaterra",     ["league one", "english league one"],             "europa", "E2"],
+  ["E3",  "League Two",            "Inglaterra",     ["league two", "english league two"],             "europa", "E3"],
+  ["NLG", "National League",       "Inglaterra",     ["national league", "english national league"],  "europa", "EC"],
+  ["SC0", "Scottish Premiership",  "Escocia",        ["scottish premiership"],                        "europa", "SC0"],
+  ["SC1", "Scottish Championship", "Escocia",        ["scottish championship"],                       "europa", "SC1"],
+  ["SC2", "Scottish League One",   "Escocia",        ["scottish league one"],                         "europa", "SC2"],
+  ["SC3", "Scottish League Two",   "Escocia",        ["scottish league two"],                         "europa", "SC3"],
+  ["D2",  "2. Bundesliga",         "Alemania",       ["2 bundesliga", "zweite bundesliga"],           "europa", "D2"],
+  ["I2",  "Serie B",               "Italia",         ["serie b", "italian serie b"],                  "europa", "I2"],
+  ["SP2", "Segunda División",      "España",         ["segunda division", "segunda espanola"],        "europa", "SP2"],
+  ["F2",  "Ligue 2",               "Francia",        ["ligue 2", "ligue2"],                           "europa", "F2"],
+  ["B1",  "Jupiler Pro League",    "Bélgica",        ["jupiler pro league", "pro league belga"],      "europa", "B1"],
+  ["T1",  "Süper Lig",             "Turquía",        ["super lig", "turkish super lig"],              "europa", "T1"],
+  ["G1",  "Super League 1",        "Grecia",         ["super league 1", "greek super league"],        "europa", "G1"],
+  ["ARG", "Liga Profesional",      "Argentina",      ["liga profesional", "liga argentina"],          "paises", "ARG", "Liga Profesional"],
+  ["AUT", "Bundesliga Austria",    "Austria",        ["bundesliga austria", "austrian bundesliga"],   "paises", "AUT", "Bundesliga"],
+  ["CHN", "Chinese Super League",  "China",          ["chinese super league", "super liga china"],    "paises", "CHN", "Super League"],
+  ["IRL", "Premier Division",      "Irlanda",        ["premier division", "league of ireland"],       "paises", "IRL", "Premier Division"],
+  ["JPN", "J1 League",             "Japón",          ["j1 league", "j league", "liga japonesa"],      "paises", "JPN", "J1 League"],
+  ["MEX", "Liga MX",               "México",         ["liga mx", "liga mexicana"],                    "paises", "MEX", "Liga MX"],
+  ["NOR", "Eliteserien",           "Noruega",        ["eliteserien", "liga noruega"],                 "paises", "NOR", "Eliteserien"],
+  ["SWE", "Allsvenskan",           "Suecia",         ["allsvenskan", "liga sueca"],                   "paises", "SWE", "Allsvenskan"],
+  ["USA", "MLS",                   "Estados Unidos", ["mls", "major league soccer"],                  "paises", "USA", "MLS"]
+];
+const EMU_COMPETITIONS = EMU_LIGAS.map(([code, nombre, pais, alias, origen, archivo, liga]) => ({
+  code, nombre, pais, alias: alias.map(norm), origen, archivo, liga: liga || null, odds: null, emu: true
+}));
+const TODAS_COMPETICIONES = [...FD_COMPETITIONS, ...EMU_COMPETITIONS];
+const compPorCodigo = code => TODAS_COMPETICIONES.find(c => c.code === code) || null;
+const COBERTURA = TODAS_COMPETICIONES.map(c => c.nombre).join(", ");
+
 // La liga que escribió el usuario → competición (gana el nombre más largo: "serie a brasil" > "serie a").
 function competitionFromText(text) {
   const t = " " + norm(text) + " ";
   let best = null;
-  for (const c of FD_COMPETITIONS)
+  for (const c of TODAS_COMPETICIONES)
     for (const a of c.alias)
       if (t.includes(" " + a + " ") && (!best || a.length > best.len)) best = { c, len: a.length };
   return best ? best.c : null;
@@ -1381,9 +1418,12 @@ const fdTeamOf = t => ({
 const fdTeamList = list =>
   (Array.isArray(list) ? list : []).filter(t => t && t.id != null && (t.name || t.shortName)).map(fdTeamOf);
 
-const fdCompetitionTeams = code =>
-  memo("fd:comp-teams:" + code, 12 * 3600e3, async () =>
+const fdCompetitionTeams = code => {
+  // Ligas de football-data.co.uk sin plan gratis: los equipos salen de su CSV (ver más abajo).
+  if (emuLiga(code)) return emuEquipos(code, Date.now());
+  return memo("fd:comp-teams:" + code, 12 * 3600e3, async () =>
     fdTeamList((await fdApi("/competitions/" + code + "/teams")).teams));
+};
 
 const fdAllTeams = () =>
   memo("fd:all-teams", 12 * 3600e3, async () => {
@@ -1426,13 +1466,16 @@ async function fdResolveTeams(team1, team2, league) {
   }
   const notFound = () => {
     const missing = [!r1 && team1, !r2 && team2].filter(Boolean).map(n => '"' + n + '"');
+    const fuente = comp && comp.emu ? "football-data.co.uk" : "football-data.org";
     // Con la liga escrita se muestran sus equipos: así se ve exactamente cómo escribir el nombre.
     const tail = leaguePool && leaguePool.length
       ? " Equipos de " + comp.nombre + " (escribe el nombre como aparece aquí): " + leaguePool.map(t => t.name).join(", ") + "."
-      : " Solo cubre: " + FD_COVERAGE + " (no incluye Liga MX, MLS ni otras ligas). Revisa el nombre o escribe también la liga.";
-    return new AppError("No encontré " + missing.join(" ni ") + " en los datos gratuitos de football-data.org." + tail, 404);
+      : " Solo cubre: " + COBERTURA + ". Revisa el nombre o escribe también la liga.";
+    return new AppError("No encontré " + missing.join(" ni ") + " en los datos gratuitos de " + fuente + "." + tail, 404);
   };
   if (!r1 || !r2) {
+    // Las ligas de football-data.co.uk no tienen búsqueda general: si el equipo no está en su liga, no existe ahí.
+    if (comp && comp.emu) throw notFound();
     let all;
     try {
       all = await fdAllTeams();
@@ -1498,10 +1541,12 @@ function fdSeasonWaves(now) {
 }
 
 const fdSeasonMatches = (teamId, season) =>
-  memo("fd:matches:" + teamId + ":" + season, 10 * 60e3, async () => {
-    const j = await fdApi("/teams/" + teamId + "/matches", { season });
-    return Array.isArray(j.matches) ? j.matches : [];
-  });
+  esEmuId(teamId)
+    ? emuPartidosTemporada(teamId, Number(season), Date.now()) // equipos de football-data.co.uk: del CSV
+    : memo("fd:matches:" + teamId + ":" + season, 10 * 60e3, async () => {
+        const j = await fdApi("/teams/" + teamId + "/matches", { season });
+        return Array.isArray(j.matches) ? j.matches : [];
+      });
 
 // Todos los partidos del equipo (terminados y por jugar) de las temporadas necesarias.
 // Se detiene en cuanto hay 5 terminados. Un error en una temporada se tolera si otra respondió.
@@ -1580,9 +1625,11 @@ const summarizeFd = (rows, teamId, extOfMatch) => aggregate(rows.map(m => {
 /* ══ CSV DE FOOTBALL-DATA.CO.UK: córners, tarjetas y remates ═══════════════════════════════
    football-data.org no trae córners, tarjetas ni remates. Los CSV públicos de football-data.co.uk sí traen,
    por partido: córners (HC/AC), tarjetas (HY/AY y HR/AR), remates a puerta (HST/AST) y el marcador final.
-   Se usan para cuatro ligas: Premier League (E0), Eredivisie (N1), Primeira Liga (P1) y Championship (E1).
+   Se usan para las ligas de CSV_LIGAS: Premier League (E0), La Liga (SP1), Bundesliga (D1), Serie A (I1), Ligue 1 (F1),
+   Eredivisie (N1), Primeira Liga (P1) y Championship (E1).
    Cada partido reciente de football-data.org se cruza con el CSV de SU liga por fecha (hora del Reino Unido),
    equipos y marcador final. Si algo no coincide, ese partido queda sin estos datos.
+   Las ligas que NO están en el plan gratis de football-data.org van aparte (LIGAS DE FOOTBALL-DATA.CO.UK SIN PLAN GRATIS).
    Los fueras de juego no están en el CSV.                                                                    */
 
 const CSV_URL = "https://www.football-data.co.uk/mmz4281"; // + /TEMPORADA/ARCHIVO.csv (2627 = 2026-27)
@@ -1700,11 +1747,98 @@ const CSV_LIGAS = {
     ["West Ham", "", ["west ham united"]],
     ["Wolves", "", ["wolverhampton wanderers"]],
     ["Wrexham", "", []]
+  ] },
+  // Las cuatro siguientes: los nombres son los de cada CSV (2026-27). Los de football-data.org no se han comprobado
+  // (falta el token): los que no aparecen aquí cruzan por contención de palabras (nombreCsvDifuso).
+  PD: { archivo: "SP1", nombre: "la Liga", equipos: [
+    ["Alaves", "", ["deportivo alaves", "alaves"]],
+    ["Ath Bilbao", "", ["athletic club", "athletic bilbao", "athletic"]],
+    ["Ath Madrid", "", ["club atletico de madrid", "atletico madrid", "atletico de madrid"]],
+    ["Barcelona", "", ["fc barcelona"]],
+    ["Betis", "", ["real betis", "real betis balompie"]],
+    ["Celta", "", ["rc celta de vigo", "celta de vigo"]],
+    ["Elche", "", ["elche cf"]],
+    ["Espanol", "", ["rcd espanyol", "rcd espanyol de barcelona", "espanyol"]],
+    ["Getafe", "", ["getafe cf"]],
+    ["La Coruna", "", ["rc deportivo la coruna", "deportivo la coruna"]],
+    ["Levante", "", ["levante ud"]],
+    ["Malaga", "", ["malaga cf"]],
+    ["Osasuna", "", ["ca osasuna"]],
+    ["Real Madrid", "", ["real madrid cf"]],
+    ["Santander", "", ["racing santander", "racing club de santander", "real racing club de santander", "rc santander"]],
+    ["Sevilla", "", ["sevilla fc"]],
+    ["Sociedad", "", ["real sociedad", "real sociedad de futbol"]],
+    ["Valencia", "", ["valencia cf"]],
+    ["Vallecano", "", ["rayo vallecano", "rayo vallecano de madrid"]],
+    ["Villarreal", "", ["villarreal cf"]]
+  ] },
+  BL1: { archivo: "D1", nombre: "la Bundesliga", equipos: [
+    ["Augsburg", "", ["fc augsburg"]],
+    ["Bayern Munich", "", ["fc bayern munchen", "bayern munchen", "bayern de munich"]],
+    ["Dortmund", "", ["borussia dortmund"]],
+    ["Ein Frankfurt", "", ["eintracht frankfurt", "frankfurt"]],
+    ["Elversberg", "", ["sv 07 elversberg", "sv elversberg"]],
+    ["FC Koln", "", ["1. fc koln", "koln", "cologne"]],
+    ["Freiburg", "", ["sc freiburg"]],
+    ["Hamburg", "", ["hamburger sv", "hamburger"]],
+    ["Hoffenheim", "", ["tsg 1899 hoffenheim", "tsg hoffenheim"]],
+    ["Leverkusen", "", ["bayer 04 leverkusen", "bayer leverkusen"]],
+    ["M'gladbach", "", ["borussia monchengladbach", "monchengladbach", "gladbach"]],
+    ["Mainz", "", ["1. fsv mainz 05", "fsv mainz 05", "mainz 05"]],
+    ["Paderborn", "", ["sc paderborn 07"]],
+    ["RB Leipzig", "", ["rb leipzig"]],
+    ["Schalke 04", "", ["fc schalke 04", "schalke"]],
+    ["Stuttgart", "", ["vfb stuttgart"]],
+    ["Union Berlin", "", ["1. fc union berlin", "fc union berlin"]],
+    ["Werder Bremen", "", ["sv werder bremen"]]
+  ] },
+  SA: { archivo: "I1", nombre: "la Serie A", equipos: [
+    ["Atalanta", "", ["atalanta bc"]],
+    ["Bologna", "", ["bologna fc 1909", "bologna fc"]],
+    ["Cagliari", "", ["cagliari calcio"]],
+    ["Como", "", ["como 1907"]],
+    ["Fiorentina", "", ["acf fiorentina"]],
+    ["Frosinone", "", ["frosinone calcio"]],
+    ["Genoa", "", ["genoa cfc"]],
+    ["Inter", "", ["fc internazionale milano", "internazionale milano", "internazionale", "inter milan"]],
+    ["Juventus", "", ["juventus fc"]],
+    ["Lazio", "", ["ss lazio"]],
+    ["Lecce", "", ["us lecce"]],
+    ["Milan", "", ["ac milan"]],
+    ["Monza", "", ["ac monza"]],
+    ["Napoli", "", ["ssc napoli"]],
+    ["Parma", "", ["parma calcio 1913", "parma calcio"]],
+    ["Roma", "", ["as roma"]],
+    ["Sassuolo", "", ["us sassuolo calcio", "us sassuolo"]],
+    ["Torino", "", ["torino fc"]],
+    ["Udinese", "", ["udinese calcio"]],
+    ["Venezia", "", ["venezia fc"]]
+  ] },
+  FL1: { archivo: "F1", nombre: "la Ligue 1", equipos: [
+    ["Angers", "", ["angers sco"]],
+    ["Auxerre", "", ["aj auxerre"]],
+    ["Brest", "", ["stade brestois 29", "stade brestois"]],
+    ["Le Havre", "", ["le havre ac"]],
+    ["Le Mans", "", ["le mans fc"]],
+    ["Lens", "", ["rc lens"]],
+    ["Lille", "", ["losc lille"]],
+    ["Lorient", "", ["fc lorient"]],
+    ["Lyon", "", ["olympique lyonnais", "olympique lyon", "ol lyon"]],
+    ["Marseille", "", ["olympique de marseille", "olympique marseille"]],
+    ["Monaco", "", ["as monaco fc", "as monaco"]],
+    ["Nice", "", ["ogc nice"]],
+    ["Paris FC", "", ["paris fc"]],
+    ["Paris SG", "", ["paris saint-germain", "paris saint germain", "paris sg", "psg"]],
+    ["Rennes", "", ["stade rennais fc 1901", "stade rennais", "rennes", "rennais"]],
+    ["Strasbourg", "", ["rc strasbourg alsace", "rc strasbourg"]],
+    ["Toulouse", "", ["toulouse fc"]],
+    ["Troyes", "", ["es troyes ac", "troyes ac"]]
   ] }
 };
 
 // Índices por liga: por código de tres letras y por nombre (clave de claveEquipo).
 for (const liga of Object.values(CSV_LIGAS)) {
+  liga.nombresCsv = liga.equipos.map(e => e[0]);
   liga.porTla = new Map();
   liga.porNombre = new Map();
   for (const [csv, tla, otros] of liga.equipos) {
@@ -1723,7 +1857,18 @@ function nombreCsv(codigo, equipo) {
     const k = claveEquipo(n);
     if (k && liga.porNombre.has(k)) return liga.porNombre.get(k);
   }
-  return null;
+  return nombreCsvDifuso(liga, equipo);
+}
+
+// Sin nombre exacto: el equipo cruza si UN solo nombre del CSV tiene todas sus palabras ("Real Betis Balompié" → "Betis").
+// Si dos nombres del CSV cumplen, no cruza (no se adivina). El cruce de partidos exige además la fecha y el marcador.
+function nombreCsvDifuso(liga, equipo) {
+  const hallados = new Set();
+  for (const n of [equipo.name, equipo.shortName]) {
+    if (!n) continue;
+    for (const csv of liga.nombresCsv) if (nameSim(csv, n) >= 80) hallados.add(csv);
+  }
+  return hallados.size === 1 ? [...hallados][0] : null;
 }
 
 // Temporadas que se leen: la actual y la anterior (un equipo puede tener sus últimos 5 partidos en la anterior).
@@ -1828,6 +1973,200 @@ function extCsvDePartido(codigo, indice, m, teamId) {
   const casa = { corners: p.hc, tarjetas: tarjetasCsv(p.hy, p.hr), remates: p.hst };
   const fuera = { corners: p.ac, tarjetas: tarjetasCsv(p.ay, p.ar), remates: p.ast };
   const [propio, rival] = esLocal ? [casa, fuera] : [fuera, casa];
+  return {
+    corners_f: propio.corners, corners_c: rival.corners,
+    tarjetas_f: propio.tarjetas, tarjetas_c: rival.tarjetas,
+    remates_f: propio.remates, remates_c: rival.remates
+  };
+}
+
+/* ══ LIGAS DE FOOTBALL-DATA.CO.UK SIN PLAN GRATIS ═══════════════════════════════════════════
+   Estas ligas no están en el plan gratis de football-data.org. Su calendario y sus resultados salen de los
+   CSV de football-data.co.uk y se arman con la misma forma que los de football-data.org: no necesitan
+   FOOTBALL_DATA_TOKEN ni gastan consultas.
+   · Europeas (League One, Escocia, 2. Bundesliga, Segunda, Ligue 2, Bélgica, Turquía, Grecia…): resultados,
+     córners, tarjetas y remates, y el calendario de fixtures.csv (solo para unas semanas).
+   · Otros países (MLS, Liga MX, J1…): solo resultados y sin calendario.
+   Sin cuotas: no hay clave de The Odds API verificada para estas ligas.
+   Los equipos llevan el nombre del CSV: lo que elige el formulario coincide exacto.                         */
+
+const EMU_FIXTURES_URL = "https://www.football-data.co.uk/fixtures.csv";
+const EMU_NEW_URL = "https://www.football-data.co.uk/new"; // + /CODIGO.csv (otros países)
+const esEmuId = id => typeof id === "string" && id.indexOf("emu|") === 0;
+const emuLiga = code => { const c = compPorCodigo(code); return c && c.emu ? c : null; };
+// La liga de football-data.co.uk que escribió el usuario (null si es de football-data.org o no existe).
+const emuDeTexto = text => { const c = competitionFromText(text); return c && c.emu ? c : null; };
+
+// Hora de Londres (la que escribe football-data.co.uk) → instante UTC, con el horario de verano británico.
+function ukUtcMs(fecha, hora) {
+  const [y, mo, d] = String(fecha).split("-").map(Number);
+  const hm = /^(\d{1,2}):(\d{2})$/.exec(String(hora || "").trim());
+  const local = Date.UTC(y, mo - 1, d, hm ? Number(hm[1]) : 12, hm ? Number(hm[2]) : 0);
+  const fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Europe/London", hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric",
+    hour: "numeric", minute: "numeric", second: "numeric"
+  });
+  // Diferencia entre la hora de Londres y UTC en ese instante.
+  const desfase = ms => {
+    const p = Object.fromEntries(fmt.formatToParts(new Date(ms)).map(x => [x.type, Number(x.value)]));
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - ms;
+  };
+  return local - desfase(local - desfase(local));
+}
+
+// Lee un CSV de football-data.co.uk (europeo o de otros países) y devuelve filas con la misma forma.
+// temporada = año en que empieza la temporada (las europeas la dan por el archivo; las de otros países, por la columna Season).
+function leerCsvEmu(texto, { origen, temporada, liga }) {
+  const lineas = String(texto || "").replace(/^\uFEFF/, "").split(/\r?\n/).filter(l => l.trim() !== "");
+  if (lineas.length < 2) throw new Error("el archivo viene vacío");
+  const cab = splitCsvLinea(lineas[0]).map(c => c.trim());
+  const exige = origen === "europa"
+    ? ["Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG"]
+    : ["Date", "League", "Season", "Home", "Away", "HG", "AG"];
+  const faltan = exige.filter(c => !cab.includes(c));
+  if (faltan.length) throw new Error("al archivo le faltan las columnas " + faltan.join(", "));
+  const ix = n => cab.indexOf(n);
+  const txt = (v, n) => (ix(n) >= 0 ? String(v[ix(n)] || "").replace(/\s+/g, " ").trim() : "");
+  const num = (v, n) => (ix(n) >= 0 ? csvNumero(v[ix(n)]) : null);
+  const filas = [];
+  for (const linea of lineas.slice(1)) {
+    const v = splitCsvLinea(linea);
+    const fecha = csvFecha(txt(v, "Date"));
+    if (!fecha) continue;
+    if (origen === "europa") {
+      filas.push({
+        temporada, fecha, hora: txt(v, "Time"), local: txt(v, "HomeTeam"), visitante: txt(v, "AwayTeam"),
+        fthg: num(v, "FTHG"), ftag: num(v, "FTAG"), hthg: num(v, "HTHG"), htag: num(v, "HTAG"),
+        hc: num(v, "HC"), ac: num(v, "AC"), hy: num(v, "HY"), ay: num(v, "AY"), hr: num(v, "HR"), ar: num(v, "AR"),
+        hst: num(v, "HST"), ast: num(v, "AST")
+      });
+    } else if (txt(v, "League") === liga) {
+      // Un archivo de otro país trae varias competiciones (p. ej. la Copa de la Liga): solo se toma la pedida.
+      filas.push({
+        temporada: parseInt(txt(v, "Season").slice(0, 4), 10), fecha, hora: txt(v, "Time"),
+        local: txt(v, "Home"), visitante: txt(v, "Away"), fthg: num(v, "HG"), ftag: num(v, "AG"),
+        hthg: null, htag: null, hc: null, ac: null, hy: null, ay: null, hr: null, ar: null, hst: null, ast: null
+      });
+    }
+  }
+  return filas;
+}
+
+// Próximos partidos de las europeas (fixtures.csv): división, fecha y hora de Londres de cada uno.
+function leerCalendarioEmu(texto) {
+  const lineas = String(texto || "").replace(/^\uFEFF/, "").split(/\r?\n/).filter(l => l.trim() !== "");
+  if (lineas.length < 2) throw new Error("el calendario viene vacío");
+  const cab = splitCsvLinea(lineas[0]).map(c => c.trim());
+  const faltan = ["Div", "Date", "Time", "HomeTeam", "AwayTeam"].filter(c => !cab.includes(c));
+  if (faltan.length) throw new Error("al calendario le faltan las columnas " + faltan.join(", "));
+  const ix = n => cab.indexOf(n);
+  return lineas.slice(1).map(linea => {
+    const v = splitCsvLinea(linea);
+    const t = n => String(v[ix(n)] || "").replace(/\s+/g, " ").trim();
+    return { div: t("Div"), fecha: csvFecha(t("Date")), hora: t("Time"), local: t("HomeTeam"), visitante: t("AwayTeam") };
+  }).filter(f => f.fecha && f.local && f.visitante);
+}
+
+const cargarCalendarioEmu = () => memo("emu:calendario", 3600e3, async () => {
+  const r = await fetchWithTimeout(EMU_FIXTURES_URL, {}, 8000, "football-data.co.uk");
+  if (!r.ok) throw new Error("respondió con el error " + r.status);
+  return leerCalendarioEmu(await r.text());
+});
+
+// Equipos (los de la temporada actual) y partidos de una liga, en la forma de football-data.org. Memoizado 6 h.
+const cargarLigaEmu = (liga, nowMs) =>
+  memo("emu:" + liga.code + ":" + (liga.origen === "europa" ? temporadasCsv(nowMs).join("-") : "todo"), CSV_CACHE_MS, async () => {
+    let filas;
+    let calendario = [];
+    try {
+      if (liga.origen === "europa") {
+        const res = await Promise.allSettled(temporadasCsv(nowMs).map(async temp => {
+          const r = await fetchWithTimeout(CSV_URL + "/" + temp + "/" + liga.archivo + ".csv", {}, 8000, "football-data.co.uk");
+          if (!r.ok) throw new Error("respondió con el error " + r.status);
+          return leerCsvEmu(await r.text(), { origen: "europa", temporada: 2000 + Number(temp.slice(0, 2)) });
+        }));
+        filas = res.filter(r => r.status === "fulfilled").flatMap(r => r.value);
+        if (!filas.length) throw new Error(res.map(r => (r.reason && r.reason.message) || "sin datos").join("; "));
+        calendario = await cargarCalendarioEmu().catch(() => []);
+      } else {
+        const r = await fetchWithTimeout(EMU_NEW_URL + "/" + liga.archivo + ".csv", {}, 15000, "football-data.co.uk");
+        if (!r.ok) throw new Error("respondió con el error " + r.status);
+        filas = leerCsvEmu(await r.text(), { origen: "paises", liga: liga.liga });
+        if (!filas.length) throw new Error("el archivo no trae partidos de " + liga.liga);
+      }
+    } catch (e) {
+      throw new AppError("No pude leer football-data.co.uk (" + ((e && e.message) || "error desconocido") + ") para " + liga.nombre + ".", 502);
+    }
+
+    const temporadaActual = Math.max(...filas.map(f => f.temporada));
+    const equipos = new Map();
+    const equipo = nombre => {
+      if (!equipos.has(nombre))
+        equipos.set(nombre, { id: "emu|" + liga.code + "|" + nombre, name: nombre, shortName: nombre, tla: "", logo: null, country: liga.pais });
+      return equipos.get(nombre);
+    };
+    const partidoDe = (id, f, terminado) => ({
+      id, season: f.temporada,
+      utcDate: new Date(ukUtcMs(f.fecha, f.hora)).toISOString(),
+      status: terminado ? "FINISHED" : "SCHEDULED",
+      homeTeam: equipo(f.local), awayTeam: equipo(f.visitante),
+      competition: { code: liga.code, name: liga.nombre },
+      score: terminado
+        ? {
+            winner: f.fthg > f.ftag ? "HOME_TEAM" : f.fthg < f.ftag ? "AWAY_TEAM" : "DRAW",
+            duration: "REGULAR",
+            fullTime: { home: f.fthg, away: f.ftag },
+            halfTime: Number.isFinite(f.hthg) && Number.isFinite(f.htag) ? { home: f.hthg, away: f.htag } : null
+          }
+        : { winner: null, duration: null, fullTime: { home: null, away: null }, halfTime: null },
+      csvStats: terminado && liga.origen === "europa"
+        ? {
+            home: { corners: f.hc, tarjetas: tarjetasCsv(f.hy, f.hr), remates: f.hst },
+            away: { corners: f.ac, tarjetas: tarjetasCsv(f.ay, f.ar), remates: f.ast }
+          }
+        : null,
+      venue: null
+    });
+    const partidos = [];
+    const vistos = new Set();
+    const vigentes = new Set(); // equipos de la temporada actual y de los próximos partidos: son los que ofrece el formulario
+    const alta = (f, terminado) => {
+      const id = "emu|" + liga.code + "|" + f.fecha + "|" + f.local + "|" + f.visitante;
+      if (vistos.has(id)) return;
+      vistos.add(id);
+      partidos.push(partidoDe(id, f, terminado));
+    };
+    for (const f of filas) {
+      const terminado = Number.isFinite(f.fthg) && Number.isFinite(f.ftag);
+      if (f.temporada === temporadaActual) { vigentes.add(f.local); vigentes.add(f.visitante); }
+      alta(f, terminado);
+    }
+    for (const c of calendario.filter(c => c.div === liga.archivo)) {
+      const [y, mes] = c.fecha.split("-").map(Number);
+      vigentes.add(c.local);
+      vigentes.add(c.visitante);
+      alta({ ...c, temporada: mes >= 7 ? y : y - 1, fthg: null, ftag: null }, false);
+    }
+    return {
+      liga,
+      equipos: [...vigentes].map(equipo).sort((a, b) => a.name.localeCompare(b.name, "es")),
+      partidos
+    };
+  });
+
+const emuEquipos = async (codigo, nowMs) => (await cargarLigaEmu(emuLiga(codigo), nowMs)).equipos.map(t => ({ ...t }));
+
+// Partidos de un equipo en una temporada (año en que empieza), como los daría football-data.org.
+const emuPartidosTemporada = async (teamId, season, nowMs) => {
+  const { partidos } = await cargarLigaEmu(emuLiga(teamId.split("|")[1]), nowMs);
+  return partidos.filter(m => m.season === season && (m.homeTeam.id === teamId || m.awayTeam.id === teamId));
+};
+
+// Córners, tarjetas y remates de un partido de football-data.co.uk, vistos desde uno de sus equipos.
+function extEmu(m, teamId) {
+  const s = m.csvStats;
+  if (!s) return null;
+  const [propio, rival] = m.homeTeam.id === teamId ? [s.home, s.away] : [s.away, s.home];
   return {
     corners_f: propio.corners, corners_c: rival.corners,
     tarjetas_f: propio.tarjetas, tarjetas_c: rival.tarjetas,
@@ -2419,7 +2758,7 @@ async function altMarketOdds(fetchOdds, m, line, base) {
 // Nunca lanza error: si no hay cuotas, el análisis sigue sin ellas y se explica por qué.
 async function fdOdds(fixture, t1, t2, mkc) {
   if (mkc && !isBaseMarket(mkc.mk)) {
-    const comp = FD_COMPETITIONS.find(c => c.code === (fixture.competition && fixture.competition.code));
+    const comp = compPorCodigo(fixture.competition && fixture.competition.code);
     return marketOdds(mkc.mk, {
       sportKey: comp ? comp.odds : null,
       matchEvent: evs => findOddsEvent(evs, fixture, t1, t2),
@@ -2429,14 +2768,16 @@ async function fdOdds(fixture, t1, t2, mkc) {
     });
   }
   const out = { cuotas: {}, avisos: [], notas: [] };
-  if (!process.env.ODDS_API_KEY) {
-    out.avisos.push("Sin cuotas: falta la variable ODDS_API_KEY en Vercel (se saca gratis en the-odds-api.com).");
+  const code = fixture.competition && fixture.competition.code;
+  const comp = compPorCodigo(code);
+  // Primero la liga: las de football-data.co.uk sin plan gratis no tienen clave de The Odds API verificada, así que
+  // su aviso es "sin cuotas" aunque la variable exista (no "falta la variable").
+  if (!comp || !comp.odds) {
+    out.avisos.push("Sin cuotas: The Odds API no cubre la competición de este partido.");
     return out;
   }
-  const code = fixture.competition && fixture.competition.code;
-  const comp = FD_COMPETITIONS.find(c => c.code === code);
-  if (!comp) {
-    out.avisos.push("Sin cuotas: The Odds API no cubre la competición de este partido.");
+  if (!process.env.ODDS_API_KEY) {
+    out.avisos.push("Sin cuotas: falta la variable ODDS_API_KEY en Vercel (se saca gratis en the-odds-api.com).");
     return out;
   }
   let board;
@@ -2472,6 +2813,10 @@ async function loadFootballFD(cfg, { team1, team2, league, mkc }) {
   let t2 = found.t2;
   if (t1.id === t2.id) throw new AppError("Elegiste el mismo equipo como local y visitante.", 400);
   const avisos = [...found.notes];
+  // Ligas de football-data.co.uk sin plan gratis: sus partidos y cruces vienen de ese sitio, no de football-data.org.
+  const ligaTexto = competitionFromText(league);
+  const esEmu = !!(ligaTexto && ligaTexto.emu);
+  const fuente = esEmu ? "football-data.co.uk" : "football-data.org";
 
   /* 2. Partidos de cada equipo → últimos 5 terminados (dato imprescindible: si falla, se corta) */
   const [h1, h2] = await Promise.all([fdTeamMatches(t1.id, now), fdTeamMatches(t2.id, now)]);
@@ -2480,11 +2825,11 @@ async function loadFootballFD(cfg, { team1, team2, league, mkc }) {
   // Si la consulta falló (tiempo agotado o límite de consultas), no es que el equipo "no tenga partidos".
   const noRows = (t, h) => h.incomplete
     ? new AppError(
-        "football-data.org no pudo traer los partidos de " + t.name +
+        fuente + " no pudo traer los partidos de " + t.name +
         " ahora mismo (se pasó del tiempo o llegó al límite de consultas). Espera un minuto y vuelve a intentar.",
         504
       )
-    : new AppError("football-data.org no tiene partidos recientes de " + t.name + ".", 422);
+    : new AppError(fuente + " no tiene partidos recientes de " + t.name + ".", 422);
   if (!rows1.length) throw noRows(t1, h1);
   if (!rows2.length) throw noRows(t2, h2);
   /* 2b. Córners, tarjetas y remates del CSV de football-data.co.uk, liga por liga (si falla, el análisis sigue sin ellos) */
@@ -2501,6 +2846,7 @@ async function loadFootballFD(cfg, { team1, team2, league, mkc }) {
     }
   }));
   const extFn = (m, id) => {
+    if (m.csvStats) return extEmu(m, id); // liga sin plan gratis: sus estadísticas vienen en el propio partido
     const c = m.competition && m.competition.code;
     return indicesCsv[c] ? extCsvDePartido(c, indicesCsv[c], m, id) : null;
   };
@@ -2556,8 +2902,11 @@ async function loadFootballFD(cfg, { team1, team2, league, mkc }) {
   const notas = [];
   if (!fixture) {
     avisos.push(
-      "No hay un partido próximo programado entre ambos en football-data.org (solo cubre " + FD_COVERAGE +
-      "): el análisis usa solo la forma reciente y no incluye cuotas."
+      esEmu
+        ? "football-data.co.uk no trae un partido próximo entre ambos: las ligas de otros países no tienen calendario " +
+          "y las europeas lo traen solo unas semanas. El análisis usa solo la forma reciente y no incluye cuotas."
+        : "No hay un partido próximo programado entre ambos en football-data.org (solo cubre " + FD_COVERAGE +
+          "): el análisis usa solo la forma reciente y no incluye cuotas."
     );
   } else {
     // Las cuotas 1 / X / 2 pertenecen al local y visitante OFICIALES del partido.
@@ -2576,7 +2925,8 @@ async function loadFootballFD(cfg, { team1, team2, league, mkc }) {
     notas.push(...od.notas);
   }
 
-  const comp = fixture && fixture.competition;
+  // Sin próximo partido, la competición se toma de la liga escrita (así no se pierde el nombre en la respuesta).
+  const comp = fixture ? fixture.competition : (ligaTexto ? { name: ligaTexto.nombre } : null);
   const other = !!mkc && !isBaseMarket(mkc.mk); // un mercado distinto al 1X2
   return {
     t1, t2, s1, s2, avisos, notas, prediccion: null, cuotas, planLimited: false,
@@ -5461,11 +5811,14 @@ export default async function handler(req, res) {
     const mkc = mk ? { mk, line: userLine, player: mk.kind === "prop" ? player : "" } : null;
 
     // Se validan las claves ANTES de gastar consultas de las APIs de datos.
-    // Fútbol: con FOOTBALL_DATA_TOKEN se usan los datos gratis de football-data.org.
+    // Fútbol: con FOOTBALL_DATA_TOKEN se usan los datos gratis de football-data.org. Las ligas de football-data.co.uk
+    // sin plan gratis (emuFutbol) usan sus CSV y no piden token.
     // Baloncesto: con BALLDONTLIE_API_KEY y liga NBA (o sin liga) se usan los datos gratis de BALLDONTLIE.
     // Hockey y béisbol: con liga NHL / MLB (o sin liga) se usan las APIs gratuitas de la NHL y la MLB, que no piden clave.
     // Fútbol americano: solo con BALLDONTLIE_API_KEY y la liga NFL (o sin liga); no tiene otra fuente de respaldo.
-    const freeFootball = cfg.key === "futbol" && !!process.env.FOOTBALL_DATA_TOKEN;
+    // Ligas de football-data.co.uk sin plan gratis (League One, MLS…): no piden token, salen de sus CSV.
+    const emuFutbol = cfg.key === "futbol" && !!emuDeTexto(league);
+    const freeFootball = cfg.key === "futbol" && (!!process.env.FOOTBALL_DATA_TOKEN || emuFutbol);
     const freeNba = cfg.key === "baloncesto" && !!process.env.BALLDONTLIE_API_KEY && wantsNba(league);
     const freeNhl = cfg.key === "hockey" && wantsNhl(league);
     const freeMlb = cfg.key === "beisbol" && wantsMlb(league);
@@ -5718,7 +6071,7 @@ export default async function handler(req, res) {
       ...(capturas ? { capturas_leidas: capturas } : {}),
       meta: {
         datos: freeFootball
-          ? "football-data.org + The Odds API"
+          ? (emuFutbol ? "football-data.co.uk (CSV, sin cuotas)" : "football-data.org + The Odds API")
           : freeNfl
             ? "BALLDONTLIE (NFL) + The Odds API"
             : nbaFree
